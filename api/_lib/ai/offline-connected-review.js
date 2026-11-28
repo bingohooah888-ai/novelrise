@@ -127,7 +127,7 @@ export function createOfflineConnectedReview(readers = {}) {
       resolve(request, auth);
       let pinned;
       try {
-        pinned = structuredClone(request);
+        pinned = globalThis.structuredClone(request);
         auth = { ...auth };
       } catch {
         invalid();

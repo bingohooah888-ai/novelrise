@@ -107,6 +107,7 @@
     // Clear old content before checking any new response. Never keep stale
     // private results when a request fails or the caller clears the panel.
     container.replaceChildren();
+    if (!visibleReviewHost(container)) return false;
     const result = envelope?.result;
     if (!result || !Object.hasOwn(labels, result.kind)) return false;
     const doc = container.ownerDocument;
@@ -696,7 +697,7 @@
     section.appendChild(description);
     const inputs = new Map();
     const privateReview = keys.includes('reviewedBodyHash');
-    let review = privateReview ? catalog.reviewedExcerpt : null;
+    let review = null;
     let invalidated = false;
     const allowed = new Map();
     const dependent = new Set(['episodeId', 'episodeIds', 'commentId', 'commentIds']);
@@ -709,6 +710,35 @@
     const planAllowed =
       !planRestricted || ['standard', 'premium'].includes(catalog.plan);
     const blocked = locked || !planAllowed;
+    // Retain only fields required by this feature, and only from the
+    // already authorization-filtered host snapshot. Never retain source
+    // bodies, credentials or arbitrary row properties in form closures.
+    const snapshot = {};
+    if (!blocked) {
+      for (const name of new Set(keys.map((key) => catalogNames[key]).filter(Boolean))) {
+        const rows = catalog[name];
+        if (!Array.isArray(rows)) continue;
+        snapshot[name] = rows.slice(0, 2000).map((row) => ({
+          id: row?.id,
+          label: row?.label,
+          novelId: row?.novelId
+        }));
+      }
+      if (privateReview) {
+        const source = catalog.reviewedExcerpt;
+        if (source && Array.isArray(source.ranges) && source.ranges.length <= 8) {
+          review = {
+            targetId: source.targetId,
+            reviewedBodyHash: source.reviewedBodyHash,
+            ranges: source.ranges.map((row) => ({
+              offset: row?.offset,
+              length: row?.length
+            }))
+          };
+        }
+      }
+    }
+    catalog = snapshot;
     if (planRestricted) {
       const plan = doc.createElement('p');
       plan.textContent = '既存プラン条件：Standard / Premium。サーバーで再確認します。';
@@ -816,7 +846,7 @@
     section.appendChild(status);
 
     function read() {
-      if (blocked || invalidated) return null;
+      if (blocked || invalidated || !visibleReviewHost(section)) return null;
       if (workScoped && inputs.get('novelId')?.value !== selectedWork) {
         refreshWork();
         return null;
@@ -942,12 +972,20 @@
       controller.clear();
     };
     let unsubscribe = null;
+    const doc = formRoot.ownerDocument;
+    const win = doc?.defaultView;
     const dispose = () => {
       if (disposed) return;
       disposed = true;
       clear();
       form.invalidate();
       formRoot.replaceChildren();
+      formRoot.removeEventListener?.('input', clear);
+      formRoot.removeEventListener?.('change', clear);
+      win?.removeEventListener?.('pagehide', dispose);
+      win?.removeEventListener?.('pageshow', dispose);
+      win?.removeEventListener?.('popstate', dispose);
+      doc?.removeEventListener?.('visibilitychange', dispose);
       if (typeof unsubscribe === 'function') unsubscribe();
     };
     try {
@@ -961,11 +999,15 @@
       dispose();
       return null;
     }
+    if (!current()) {
+      dispose();
+      return null;
+    }
     formRoot.addEventListener?.('input', clear);
     formRoot.addEventListener?.('change', clear);
-    const doc = formRoot.ownerDocument;
-    doc?.defaultView?.addEventListener?.('pagehide', dispose);
-    doc?.defaultView?.addEventListener?.('popstate', dispose);
+    win?.addEventListener?.('pagehide', dispose);
+    win?.addEventListener?.('pageshow', dispose);
+    win?.addEventListener?.('popstate', dispose);
     doc?.addEventListener?.('visibilitychange', dispose);
     if (resultRoot.style) {
       resultRoot.style.minWidth = '0';

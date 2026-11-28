@@ -379,3 +379,35 @@ test('offline screen rejects an answer after selection changes', () => {
   );
   assert.equal(resultRoot.childNodes.length, 0);
 });
+
+test('offline form snapshots only the current authorized choices', () => {
+  const { root } = fixture();
+  const catalog = {
+    novels: [{ id: '1', label: '作品', privateBody: 'not a choice' }],
+    episodes: [{ id: '11', label: '第1話', novelId: '1' }]
+  };
+  const form = api.buildSelectionForm(
+    root,
+    'writing-assistant',
+    catalog,
+    false
+  );
+  catalog.episodes.push({ id: '99', label: '別の話', novelId: '1' });
+  const fields = root.childNodes.flatMap((row) => row.childNodes);
+  const work = fields.find(
+    (row) => row.attributes['data-ai-field'] === 'novelId'
+  );
+  const episode = fields.find(
+    (row) => row.attributes['data-ai-field'] === 'episodeIds'
+  );
+  work.value = '1';
+  work.events.get('change')();
+  assert.deepEqual(
+    episode.childNodes.map((row) => row.value),
+    ['11']
+  );
+  episode.selectedOptions = episode.childNodes;
+  assert.deepEqual(plain(form.read()), { novelId: '1', episodeIds: ['11'] });
+  root.hidden = true;
+  assert.equal(form.read(), null);
+});
