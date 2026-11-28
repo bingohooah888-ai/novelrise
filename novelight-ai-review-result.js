@@ -1103,6 +1103,156 @@
   }
 
   const mounted = new WeakMap();
+  const stagingHosts = new WeakMap();
+  const stagingFeatures = Object.freeze({
+    'search.html': ['natural-search-ai', 'discovery-assistant'],
+    'admin-reports.html': ['report-triage'],
+    'admin-trust-safety.html': ['abuse-analysis'],
+    'admin-inquiries.html': ['official-faq-assistant'],
+    'admin-analytics.html': ['error-log-summary', 'kpi-anomaly']
+  });
+
+  // This is only the existing Staging page's input-confirmation surface.
+  // The browser bootstrap already validates the preview configuration.
+  // Do not add a data route, send a selection, accept a candidate, or
+  // enable AI. The existing server APIs remain the authorization boundary.
+  function stagingInputHost(document, client, page) {
+    const location = document?.defaultView?.location;
+    if (!Object.hasOwn(stagingFeatures, page) ||
+        location?.protocol !== 'https:' ||
+        !location.hostname.endsWith('.vercel.app') ||
+        location.hostname === 'novelrise.vercel.app' ||
+        location.pathname.split('/').pop() !== page ||
+        client?.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co') {
+      return null;
+    }
+    return document.querySelector('[data-novelight-ai-review-host]');
+  }
+
+  // Called before each existing authorized GET. Old responses cannot
+  // restore an input panel after a newer request, navigation or auth change.
+  function beginStagingReadOnlyPage({ document, client, page }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root) return null;
+    stagingHosts.get(root)?.dispose();
+    root.hidden = true;
+    root.replaceChildren();
+    const ticket = Object.freeze({});
+    const doc = root.ownerDocument;
+    const win = doc.defaultView;
+    let disposed = false;
+    let subscription;
+    const forms = [];
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      for (const form of forms) form.invalidate();
+      root.replaceChildren();
+      root.hidden = true;
+      win.removeEventListener('pagehide', dispose);
+      win.removeEventListener('pageshow', dispose);
+      win.removeEventListener('popstate', dispose);
+      doc.removeEventListener('visibilitychange', dispose);
+      subscription?.unsubscribe?.();
+      if (stagingHosts.get(root)?.ticket === ticket) stagingHosts.delete(root);
+    };
+    const current = () => !disposed && stagingHosts.get(root)?.ticket === ticket;
+    stagingHosts.set(root, { ticket, current, dispose, forms });
+    try {
+      win.addEventListener('pagehide', dispose);
+      win.addEventListener('pageshow', dispose);
+      win.addEventListener('popstate', dispose);
+      doc.addEventListener('visibilitychange', dispose);
+      const registration = client.auth.onAuthStateChange((event) => {
+        if (event !== 'INITIAL_SESSION') dispose();
+      });
+      subscription = registration?.data?.subscription;
+      if (typeof subscription?.unsubscribe !== 'function' || !current()) {
+        subscription?.unsubscribe?.();
+        dispose();
+        return null;
+      }
+      return ticket;
+    } catch {
+      dispose();
+      return null;
+    }
+  }
+
+  function clearStagingReadOnlyPage({ document, client, page }) {
+    const root = stagingInputHost(document, client, page);
+    if (root) stagingHosts.get(root)?.dispose();
+  }
+
+  function mountStagingReadOnlyPage({ document, client, page, publicChoices, stagingReadOnly }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root) return false;
+    const reader = page === 'search.html';
+    let ticket = stagingReadOnly?.ticket;
+    if (reader) ticket = beginStagingReadOnlyPage({ document, client, page });
+    const host = stagingHosts.get(root);
+    if (!ticket || host?.ticket !== ticket || !host.current()) return false;
+    const actor = reader ? null : stagingReadOnly?.actorId;
+    if (!reader && (typeof actor !== 'string' || !actor)) {
+      host.dispose();
+      return false;
+    }
+    const doc = root.ownerDocument;
+    const heading = doc.createElement('h2');
+    heading.textContent = 'Staging限定・AI入力確認（実行停止中）';
+    const notice = doc.createElement('p');
+    notice.textContent = '既存認証の範囲で入力形式だけを確認します。AI実行・回答取得・送信はできません。';
+    const open = doc.createElement('button');
+    open.type = 'button';
+    open.textContent = '認証を確認して入力欄を開く';
+    styleControl(open);
+    root.replaceChildren(heading, notice, open);
+    root.hidden = false;
+    open.addEventListener('click', async () => {
+      if (!host.current() || !visibleReviewHost(root) || open.disabled) return;
+      open.disabled = true;
+      try {
+        const before = await client.auth.getSession();
+        const session = before?.data?.session;
+        if (before?.error || !session?.access_token ||
+            (!reader && session.user?.id !== actor)) throw new Error('unavailable');
+        // Existing Supabase Auth, using the existing Staging user bearer.
+        // No privileged client and no new DB requests.
+        const verified = await client.auth.getUser(session.access_token);
+        const user = verified?.data?.user;
+        const after = await client.auth.getSession();
+        if (verified?.error || after?.error || !user?.id || user.is_anonymous === true ||
+            user.id !== session.user?.id || (!reader && user.id !== actor) ||
+            after?.data?.session?.access_token !== session.access_token ||
+            !host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
+        const choices = reader ? {
+          genres: publicChoices?.genres,
+          tags: publicChoices?.tags
+        } : {};
+        open.remove();
+        for (const feature of stagingFeatures[page]) {
+          const section = doc.createElement('section');
+          const title = doc.createElement('h3');
+          title.textContent = inputSpecs[feature][0];
+          section.appendChild(title);
+          root.appendChild(section);
+          const form = buildSelectionForm(section, feature, choices, false);
+          if (!form) throw new Error('unavailable');
+          host.forms.push(form);
+        }
+        const blocked = pageFeatures[page].filter((feature) => !stagingFeatures[page].includes(feature));
+        if (blocked.length) {
+          const unavailable = doc.createElement('p');
+          unavailable.textContent = '認可済みの対象選択・確認済み抜粋が未接続のため利用不可：' +
+            blocked.map((feature) => inputSpecs[feature][0]).join('、');
+          root.appendChild(unavailable);
+        }
+      } catch {
+        host.dispose();
+      }
+    });
+    return true;
+  }
 
   // All production placements are permanently hidden while Gate A is frozen.
   // The existing page code invokes this only from its current access/load
@@ -1110,6 +1260,9 @@
   // No private value is read from the page, collected, transmitted or stored.
   function mountDormantPage(options) {
     try {
+      if (stagingInputHost(options.document, options.client, options.page)) {
+        return mountStagingReadOnlyPage(options);
+      }
       return mountHiddenScreen(options);
     } catch {
       // An unavailable dormant UI must never break the existing page.
@@ -1179,6 +1332,8 @@
     buildSelectionForm,
     createOfflineScreenFlow,
     openOfflineScreenFlow,
+    beginStagingReadOnlyPage,
+    clearStagingReadOnlyPage,
     mountDormantPage
   });
 })();
