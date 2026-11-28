@@ -715,6 +715,38 @@ export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
   }
 
   return Object.freeze({
+    async catalog(feature, scope, req, res) {
+      try {
+        if (feature === 'official-faq-assistant') {
+          exactFields(scope, []);
+          const actor = await requireAdmin({ req, res, supabase, env });
+          if (typeof actor?.id !== 'string' || !actor.id) invalid();
+          return {};
+        }
+        // Only the already reviewed or selected target is eligible.
+        // The existing loader rechecks status, authorization and excerpt.
+        await load(feature, scope, req, res);
+        if (feature === 'classification-anomaly') {
+          return {
+            novels: [{ id: scope.novelId, label: '確認対象作品' }]
+          };
+        }
+        if (feature !== 'inquiry-assistant') invalid();
+        return {
+          inquiries: [{ id: scope.inquiryId, label: '確認対象問い合わせ' }],
+          reviewedExcerpt: {
+            targetId: scope.inquiryId,
+            reviewedBodyHash: scope.reviewedBodyHash,
+            ranges: scope.ranges.map(({ offset, length }) => ({
+              offset,
+              length
+            }))
+          }
+        };
+      } catch {
+        invalid();
+      }
+    },
     async prepare(feature, selection, req, res) {
       try {
         const input = await load(feature, selection, req, res);
@@ -874,6 +906,42 @@ export function createOfflineReaderSelectionReader({
   }
 
   return Object.freeze({
+    async catalog(feature, scope, token) {
+      try {
+        exactFields(scope, []);
+        const natural = feature === 'natural-search-ai';
+        if (!natural && feature !== 'discovery-assistant') invalid();
+        if (typeof token !== 'string' || !/^\S{16,4096}$/u.test(token)) {
+          invalid();
+        }
+        const client = await createReaderClient({ token });
+        const identity = await client.auth.getUser(token);
+        const actor = identity?.data?.user;
+        if (identity?.error || actor?.is_anonymous === true) invalid();
+        if (typeof actor?.id !== 'string' || !actor.id) invalid();
+        if (!natural) return {};
+        const genres = (await loadOfficialGenres()).map((id) => ({
+          id,
+          label: id
+        }));
+        const result = await client.rpc('novelight_official_tag_catalog');
+        if (result?.error || !Array.isArray(result?.data)) invalid();
+        if (result.data.length > 2000) invalid();
+        const seen = new Set();
+        const tags = result.data.map((row) => {
+          const id = key(String(row?.id || ''));
+          if (seen.has(id)) invalid();
+          seen.add(id);
+          return { id, label: text(row.display_name, 200) };
+        });
+        const after = await client.auth.getUser(token);
+        if (after?.error || after?.data?.user?.id !== actor.id) invalid();
+        if (after.data.user.is_anonymous === true) invalid();
+        return { genres, tags };
+      } catch {
+        invalid();
+      }
+    },
     async prepare(feature, selection, token) {
       try {
         const value = await load(feature, selection, token);

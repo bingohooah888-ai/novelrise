@@ -387,6 +387,28 @@ export function createOfflineAdminPolicyReader({ supabase, env } = {}) {
   }
 
   return Object.freeze({
+    async catalog(feature, scope, req, res) {
+      try {
+        await load(feature, scope, req, res);
+        const comment = feature === 'comment-moderation';
+        const id = comment ? scope.commentId : scope.episodeId;
+        return {
+          [comment ? 'comments' : 'episodes']: [
+            { id, label: comment ? '確認対象コメント' : '確認対象話' }
+          ],
+          reviewedExcerpt: {
+            targetId: id,
+            reviewedBodyHash: scope.reviewedBodyHash,
+            ranges: scope.ranges.map(({ offset, length }) => ({
+              offset,
+              length
+            }))
+          }
+        };
+      } catch {
+        invalid();
+      }
+    },
     async prepare(feature, selection, req, res) {
       try {
         const value = await load(feature, selection, req, res);

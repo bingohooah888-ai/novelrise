@@ -120,6 +120,26 @@ export function createOfflineConnectedReview(readers = {}) {
 
   return Object.freeze({
     ...connected,
+    // Catalogs reuse the same authorization-bound source adapters.
+    // This is not a route and does not grant permission to mount hidden UI.
+    async catalog(request, auth, isCurrent) {
+      try {
+        if (typeof isCurrent !== 'function' || isCurrent() !== true) {
+          invalid();
+        }
+        const pinned = globalThis.structuredClone(request);
+        const { reader, args } = resolve(pinned, { ...auth });
+        if (typeof reader.catalog !== 'function') invalid();
+        const catalog = await reader.catalog(...args);
+        if (isCurrent() !== true) invalid();
+        if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
+          invalid();
+        }
+        return catalog;
+      } catch {
+        invalid();
+      }
+    },
     // Internal host only. The prompt and candidate never cross the UI boundary.
     // The host must provide a current-scope check independent of the selection.
     openSession(request, auth, isCurrent) {

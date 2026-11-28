@@ -1055,6 +1055,53 @@
     });
   }
 
+  // The approved visible host loads only the selected feature's catalog.
+  // Subscribe before the asynchronous read: a revoked or hidden scope
+  // cannot populate a form. This is never called by the dormant page mount.
+  async function openOfflineScreenFlow({
+    formRoot, resultRoot, feature, readCatalog, isCurrent, subscribeScopeChange
+  }) {
+    if (!Object.hasOwn(inputSpecs, feature) ||
+        typeof readCatalog !== 'function' ||
+        typeof isCurrent !== 'function' ||
+        typeof subscribeScopeChange !== 'function') return null;
+    let revoked = false;
+    let stop;
+    let flow = null;
+    const current = () => !revoked && visibleReviewHost(formRoot) &&
+      visibleReviewHost(resultRoot) && isCurrent() === true;
+    const revoke = () => {
+      revoked = true;
+      flow?.dispose();
+      formRoot.replaceChildren();
+      resultRoot.replaceChildren();
+    };
+    try {
+      if (!current()) return null;
+      stop = subscribeScopeChange(revoke);
+      if (typeof stop !== 'function' || !current()) return null;
+      const catalog = await readCatalog(feature);
+      if (!current()) return null;
+      const form = buildSelectionForm(formRoot, feature, catalog, false);
+      if (!form) return null;
+      flow = createOfflineScreenFlow({
+        formRoot, resultRoot, form, feature, isCurrent: current,
+        subscribeScopeChange
+      });
+      if (!flow || !current()) {
+        revoke();
+        return null;
+      }
+      return flow;
+    } catch {
+      revoke();
+      return null;
+    } finally {
+      if (typeof stop === 'function') stop();
+      if (!flow) revoke();
+    }
+  }
+
   const mounted = new WeakMap();
 
   // All production placements are permanently hidden while Gate A is frozen.
@@ -1131,6 +1178,7 @@
     createScreenController,
     buildSelectionForm,
     createOfflineScreenFlow,
+    openOfflineScreenFlow,
     mountDormantPage
   });
 })();

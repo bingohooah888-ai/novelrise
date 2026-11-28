@@ -54,10 +54,8 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
       await route.abort();
     }
   });
-  await page.goto('/ai-offline-review-test', {
-    waitUntil: 'domcontentloaded'
-  });
-  const results = await page.evaluate((pairs) => {
+  await page.goto('/ai-offline-review-test', { waitUntil: 'domcontentloaded' });
+  const results = await page.evaluate(async (pairs) => {
     const doc = globalThis.document;
     const api = globalThis.NovelightAiReviewResult;
     const fixture = doc.getElementById('fixture');
@@ -73,33 +71,28 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
           : feature === 'policy-risk-review'
             ? '11'
             : '21';
-      const form = api.buildSelectionForm(
-        formRoot,
-        feature,
-        {
-          plan: 'premium',
-          novels: [{ id: '1', label: '架空作品' }],
-          episodes: [{ id: '11', label: '架空の話', novelId: '1' }],
-          comments: [{ id: comment, label: '架空コメント', novelId: '1' }],
-          inquiries: [{ id: '21', label: '架空問い合わせ' }],
-          genres: [{ id: 'fantasy', label: '幻想' }],
-          tags: [{ id: 'fantasy', label: '幻想' }],
-          templates: [{ id: 'example', label: '架空素材' }],
-          reviewedExcerpt: {
-            targetId: target,
-            reviewedBodyHash: 'a'.repeat(64),
-            ranges: [{ offset: 0, length: 3 }]
-          }
-        },
-        false
-      );
+      const catalog = {
+        plan: 'premium',
+        novels: [{ id: '1', label: '架空作品' }],
+        episodes: [{ id: '11', label: '架空の話', novelId: '1' }],
+        comments: [{ id: comment, label: '架空コメント', novelId: '1' }],
+        inquiries: [{ id: '21', label: '架空問い合わせ' }],
+        genres: [{ id: 'fantasy', label: '幻想' }],
+        tags: [{ id: 'fantasy', label: '幻想' }],
+        templates: [{ id: 'example', label: '架空素材' }],
+        reviewedExcerpt: {
+          targetId: target,
+          reviewedBodyHash: 'a'.repeat(64),
+          ranges: [{ offset: 0, length: 3 }]
+        }
+      };
       let revoke;
       let unsubscribed = false;
-      const flow = api.createOfflineScreenFlow({
+      const flow = await api.openOfflineScreenFlow({
         formRoot,
         resultRoot,
-        form,
         feature,
+        readCatalog: async () => catalog,
         isCurrent: () => true,
         subscribeScopeChange(callback) {
           revoke = callback;
@@ -125,9 +118,7 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
         featureKey: feature,
         result: { kind, items: [{ quote: '架空' + 'A'.repeat(400) }] }
       };
-      const presented = pending
-        ? flow.present(pending.ticket, answer)
-        : false;
+      const presented = pending ? flow.present(pending.ticket, answer) : false;
       const visible = resultRoot.textContent.includes('架空');
       const within =
         doc.documentElement.scrollWidth <=
