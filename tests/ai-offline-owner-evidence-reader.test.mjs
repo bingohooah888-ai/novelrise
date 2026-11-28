@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareScreenFlow } from './helpers/ai-offline-screen-flow.mjs';
 import { createOfflineOwnerEvidenceReader } from '../api/_lib/ai/offline-evidence-review.js';
+import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-review.js';
 import { createOwnerNovelBibleAuthorClientFactory } from '../api/_lib/ai/owner-novel-bible-author-client.js';
 import { createOfflineOwnerSessionCheck } from '../api/_lib/ai/owner-session-evidence.js';
 
@@ -130,7 +131,8 @@ function fixture() {
             async limit(value) {
               assert.equal(table, 'episodes');
               call.limit = value;
-              const selected = (row) => call.ids.includes(String(row.id));
+              const selected = (row) =>
+                !call.ids || call.ids.includes(String(row.id));
               let rows = state.episodes;
               if (!state.bypassFilters) rows = rows.filter(selected);
               if (state.revokeAfterRead) state.active = false;
@@ -387,4 +389,31 @@ test('rejects metadata revisions without manuscript reads', async () => {
   const response = { requestHash, modelText: '{"items":[]}' };
   await assert.rejects(reader.review(feature, selection, TOKEN, response));
   assert.ok(state.calls.every((call) => call.table === 'novels'));
+});
+
+test('owner catalog is scoped to the authorized work and omits bodies', async () => {
+  const { state, reader } = fixture();
+  const connected = createOfflineConnectedReview({ owner: reader });
+  const catalog = await connected.catalog(
+    { featureKey: 'work-analysis', selection: { novelId: '1' } },
+    { token: TOKEN },
+    () => true
+  );
+  assert.deepEqual(catalog.novels, [{ id: '1', label: '王都' }]);
+  assert.deepEqual(
+    catalog.episodes.map(({ id, novelId }) => ({ id, novelId })),
+    ['11', '12', '13'].map((id) => ({ id, novelId: '1' }))
+  );
+  assert.equal(JSON.stringify(catalog).includes('UNSELECTED_BODY'), false);
+  assert.equal(JSON.stringify(catalog).includes('PRIVATE_NOTE'), false);
+  const episodeCall = state.calls.find((call) => call.table === 'episodes');
+  assert.equal(episodeCall.columns.includes('content'), false);
+  assert.deepEqual(episodeCall.filters, [
+    ['novel_id', '1'],
+    ['user_id', OWNER]
+  ]);
+  state.active = false;
+  await assert.rejects(
+    reader.catalog('work-analysis', { novelId: '1' }, TOKEN)
+  );
 });

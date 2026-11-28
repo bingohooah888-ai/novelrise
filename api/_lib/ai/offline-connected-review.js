@@ -81,7 +81,7 @@ export function createOfflineConnectedReview(readers = {}) {
     return { reader, args, kind, featureKey };
   }
 
-  return Object.freeze({
+  const connected = Object.freeze({
     async prepare(request, auth) {
       try {
         const { reader, args } = resolve(request, auth);
@@ -115,6 +115,86 @@ export function createOfflineConnectedReview(readers = {}) {
       } catch {
         invalid();
       }
+    }
+  });
+
+  return Object.freeze({
+    ...connected,
+    // Catalogs reuse the same authorization-bound source adapters.
+    // This is not a route and does not grant permission to mount hidden UI.
+    async catalog(request, auth, isCurrent) {
+      try {
+        if (typeof isCurrent !== 'function' || isCurrent() !== true) {
+          invalid();
+        }
+        const pinned = globalThis.structuredClone(request);
+        const { reader, args } = resolve(pinned, { ...auth });
+        if (typeof reader.catalog !== 'function') invalid();
+        const catalog = await reader.catalog(...args);
+        if (isCurrent() !== true) invalid();
+        if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
+          invalid();
+        }
+        return catalog;
+      } catch {
+        invalid();
+      }
+    },
+    // Internal host only. The prompt and candidate never cross the UI boundary.
+    // The host must provide a current-scope check independent of the selection.
+    openSession(request, auth, isCurrent) {
+      if (typeof isCurrent !== 'function') invalid();
+      resolve(request, auth);
+      let pinned;
+      try {
+        pinned = globalThis.structuredClone(request);
+        auth = { ...auth };
+      } catch {
+        invalid();
+      }
+      let phase = 'new';
+      let hash = null;
+      const close = () => {
+        phase = 'closed';
+        hash = null;
+        pinned = null;
+        auth = null;
+      };
+      function check(expected) {
+        if (phase !== expected || isCurrent() !== true) invalid();
+      }
+      return Object.freeze({
+        close,
+        async prepare() {
+          try {
+            check('new');
+            phase = 'preparing';
+            const prepared = await connected.prepare(pinned, auth);
+            check('preparing');
+            hash = prepared.requestHash;
+            phase = 'prepared';
+            return prepared;
+          } catch {
+            close();
+            invalid();
+          }
+        },
+        async review(candidate) {
+          try {
+            check('prepared');
+            exact(candidate, ['requestHash', 'modelText']);
+            if (candidate.requestHash !== hash) invalid();
+            phase = 'reviewing';
+            const result = await connected.review(pinned, auth, candidate);
+            check('reviewing');
+            return result;
+          } catch {
+            invalid();
+          } finally {
+            close();
+          }
+        }
+      });
     }
   });
 }

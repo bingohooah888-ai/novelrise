@@ -626,6 +626,11 @@ function createOfflineAdminReadReview({ supabase, env }, feature) {
   }
 
   return Object.freeze({
+    async catalog(req, res) {
+      const actor = await requireAdmin({ req, res, supabase, env });
+      if (typeof actor?.id !== 'string' || !actor.id) invalid();
+      return {};
+    },
     async prepare(req, res) {
       try {
         const { prepared } = await load(req, res);
@@ -697,6 +702,12 @@ export function createOfflineAdminIncidentReader({
   }
 
   return Object.freeze({
+    async catalog(scope, req, res) {
+      exactFields(scope, []);
+      const actor = await requireAdmin({ req, res, supabase, env });
+      if (typeof actor?.id !== 'string' || !actor.id) invalid();
+      return {};
+    },
     async prepare(selection, req, res) {
       try {
         const value = await load(selection, req, res);
@@ -796,6 +807,12 @@ export function createOfflineAdminKpiReader({
   }
 
   return Object.freeze({
+    async catalog(scope, req, res) {
+      exactFields(scope, []);
+      const actor = await requireAdmin({ req, res, supabase, env });
+      if (typeof actor?.id !== 'string' || !actor.id) invalid();
+      return {};
+    },
     async prepare(selection, req, res) {
       try {
         const value = await load(selection, req, res);

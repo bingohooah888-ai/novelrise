@@ -107,6 +107,7 @@
     // Clear old content before checking any new response. Never keep stale
     // private results when a request fails or the caller clears the panel.
     container.replaceChildren();
+    if (!visibleReviewHost(container)) return false;
     const result = envelope?.result;
     if (!result || !Object.hasOwn(labels, result.kind)) return false;
     const doc = container.ownerDocument;
@@ -681,6 +682,7 @@
   // In the actual page mount, no catalog is supplied and controls are locked.
   function buildSelectionForm(section, feature, catalog = {}, locked = true) {
     if (!Object.hasOwn(inputSpecs, feature)) return null;
+    if (!locked && !visibleReviewHost(section)) return null;
     // Locked forms never inspect private catalogs.
     catalog = locked ? {} : catalog;
     const doc = section.ownerDocument;
@@ -695,7 +697,7 @@
     section.appendChild(description);
     const inputs = new Map();
     const privateReview = keys.includes('reviewedBodyHash');
-    let review = privateReview ? catalog.reviewedExcerpt : null;
+    let review = null;
     let invalidated = false;
     const allowed = new Map();
     const dependent = new Set(['episodeId', 'episodeIds', 'commentId', 'commentIds']);
@@ -708,6 +710,35 @@
     const planAllowed =
       !planRestricted || ['standard', 'premium'].includes(catalog.plan);
     const blocked = locked || !planAllowed;
+    // Retain only fields required by this feature, and only from the
+    // already authorization-filtered host snapshot. Never retain source
+    // bodies, credentials or arbitrary row properties in form closures.
+    const snapshot = {};
+    if (!blocked) {
+      for (const name of new Set(keys.map((key) => catalogNames[key]).filter(Boolean))) {
+        const rows = catalog[name];
+        if (!Array.isArray(rows)) continue;
+        snapshot[name] = rows.slice(0, 2000).map((row) => ({
+          id: row?.id,
+          label: row?.label,
+          novelId: row?.novelId
+        }));
+      }
+      if (privateReview) {
+        const source = catalog.reviewedExcerpt;
+        if (source && Array.isArray(source.ranges) && source.ranges.length <= 8) {
+          review = {
+            targetId: source.targetId,
+            reviewedBodyHash: source.reviewedBodyHash,
+            ranges: source.ranges.map((row) => ({
+              offset: row?.offset,
+              length: row?.length
+            }))
+          };
+        }
+      }
+    }
+    catalog = snapshot;
     if (planRestricted) {
       const plan = doc.createElement('p');
       plan.textContent = '既存プラン条件：Standard / Premium。サーバーで再確認します。';
@@ -815,7 +846,7 @@
     section.appendChild(status);
 
     function read() {
-      if (blocked || invalidated) return null;
+      if (blocked || invalidated || !visibleReviewHost(section)) return null;
       if (workScoped && inputs.get('novelId')?.value !== selectedWork) {
         refreshWork();
         return null;
@@ -901,6 +932,176 @@
     return Object.freeze({ read, invalidate, updatePublicSearchChoices });
   }
 
+  // Presentation guard, not an authorization mechanism. A host must also
+  // independently verify the actor and source scope. Never populate a hidden
+  // or detached live DOM with a private catalog or result.
+  function visibleReviewHost(node) {
+    if (!node || node.isConnected === false) return false;
+    const win = node.ownerDocument?.defaultView;
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.inert ||
+          current.getAttribute?.('aria-hidden') === 'true') return false;
+      const style = win?.getComputedStyle?.(current);
+      if (style && (style.display === 'none' ||
+          style.visibility === 'hidden' || style.visibility === 'collapse' ||
+          style.contentVisibility === 'hidden')) return false;
+    }
+    return true;
+  }
+
+  // Unmounted internal/offline host only. No transport, prompt, model output,
+  // credential or execution control is added to the browser. The actual page
+  // mount remains permanently dormant; only an authorized host may use this.
+  function createOfflineScreenFlow({ formRoot, resultRoot, form, feature, isCurrent, subscribeScopeChange }) {
+    if (!form || !Object.hasOwn(inputSpecs, feature) ||
+        typeof isCurrent !== 'function' ||
+        typeof subscribeScopeChange !== 'function') return null;
+    let disposed = false;
+    let pending = null;
+    const current = () => {
+      try {
+        return !disposed && visibleReviewHost(formRoot) &&
+          visibleReviewHost(resultRoot) && isCurrent() === true;
+      } catch {
+        return false;
+      }
+    };
+    const controller = createScreenController(resultRoot, [feature], current);
+    const clear = () => {
+      pending = null;
+      controller.clear();
+    };
+    let unsubscribe = null;
+    const doc = formRoot.ownerDocument;
+    const win = doc?.defaultView;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      clear();
+      form.invalidate();
+      formRoot.replaceChildren();
+      formRoot.removeEventListener?.('input', clear);
+      formRoot.removeEventListener?.('change', clear);
+      win?.removeEventListener?.('pagehide', dispose);
+      win?.removeEventListener?.('pageshow', dispose);
+      win?.removeEventListener?.('popstate', dispose);
+      doc?.removeEventListener?.('visibilitychange', dispose);
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+    try {
+      unsubscribe = subscribeScopeChange(dispose);
+      if (typeof unsubscribe !== 'function') throw new Error('scope subscription unavailable');
+      if (disposed) {
+        unsubscribe();
+        return null;
+      }
+    } catch {
+      dispose();
+      return null;
+    }
+    if (!current()) {
+      dispose();
+      return null;
+    }
+    formRoot.addEventListener?.('input', clear);
+    formRoot.addEventListener?.('change', clear);
+    win?.addEventListener?.('pagehide', dispose);
+    win?.addEventListener?.('pageshow', dispose);
+    win?.addEventListener?.('popstate', dispose);
+    doc?.addEventListener?.('visibilitychange', dispose);
+    if (resultRoot.style) {
+      resultRoot.style.minWidth = '0';
+      resultRoot.style.maxWidth = '100%';
+      resultRoot.style.overflowWrap = 'anywhere';
+    }
+    resultRoot.setAttribute?.('aria-live', 'polite');
+    return Object.freeze({
+      clear,
+      dispose,
+      begin() {
+        clear();
+        if (!current()) {
+          dispose();
+          return null;
+        }
+        const selection = form.read();
+        const next = controller.begin(feature, selection);
+        if (!next) return null;
+        pending = { ticket: next.ticket, selection: JSON.stringify(next.request.selection) };
+        return next;
+      },
+      present(ticket, envelope) {
+        if (!current()) {
+          dispose();
+          return false;
+        }
+        const expected = pending;
+        pending = null;
+        if (!expected || expected.ticket !== ticket ||
+            JSON.stringify(form.read()) !== expected.selection) {
+          clear();
+          return false;
+        }
+        return controller.present(ticket, envelope);
+      },
+      fail(code) {
+        if (!current()) {
+          dispose();
+          return;
+        }
+        pending = null;
+        controller.fail(code);
+      }
+    });
+  }
+
+  // The approved visible host loads only the selected feature's catalog.
+  // Subscribe before the asynchronous read: a revoked or hidden scope
+  // cannot populate a form. This is never called by the dormant page mount.
+  async function openOfflineScreenFlow({
+    formRoot, resultRoot, feature, readCatalog, isCurrent, subscribeScopeChange
+  }) {
+    if (!Object.hasOwn(inputSpecs, feature) ||
+        typeof readCatalog !== 'function' ||
+        typeof isCurrent !== 'function' ||
+        typeof subscribeScopeChange !== 'function') return null;
+    let revoked = false;
+    let stop;
+    let flow = null;
+    const current = () => !revoked && visibleReviewHost(formRoot) &&
+      visibleReviewHost(resultRoot) && isCurrent() === true;
+    const revoke = () => {
+      revoked = true;
+      flow?.dispose();
+      formRoot.replaceChildren();
+      resultRoot.replaceChildren();
+    };
+    try {
+      if (!current()) return null;
+      stop = subscribeScopeChange(revoke);
+      if (typeof stop !== 'function' || !current()) return null;
+      const catalog = await readCatalog(feature);
+      if (!current()) return null;
+      const form = buildSelectionForm(formRoot, feature, catalog, false);
+      if (!form) return null;
+      flow = createOfflineScreenFlow({
+        formRoot, resultRoot, form, feature, isCurrent: current,
+        subscribeScopeChange
+      });
+      if (!flow || !current()) {
+        revoke();
+        return null;
+      }
+      return flow;
+    } catch {
+      revoke();
+      return null;
+    } finally {
+      if (typeof stop === 'function') stop();
+      if (!flow) revoke();
+    }
+  }
+
   const mounted = new WeakMap();
 
   // All production placements are permanently hidden while Gate A is frozen.
@@ -976,6 +1177,8 @@
     projectSelection,
     createScreenController,
     buildSelectionForm,
+    createOfflineScreenFlow,
+    openOfflineScreenFlow,
     mountDormantPage
   });
 })();

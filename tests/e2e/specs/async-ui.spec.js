@@ -14,3 +14,4 @@ import './analytics-visual-trends.spec.js';
 import './novel-owner-detail-render.spec.js';
 import './ai-owner-consent-browser.js';
 import './ai-owner-trial-browser.js';
+import './ai-offline-review-browser.js';

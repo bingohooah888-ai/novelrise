@@ -139,3 +139,66 @@ test('offline display uses text nodes and clears stale private results', async (
   assert.equal(api.render(container, null), false);
   assert.equal(container.childNodes.length, 0);
 });
+
+test('offline session pins selection and consumes the matching answer once', async () => {
+  const calls = [];
+  const api = createOfflineConnectedReview({
+    owner: {
+      async prepare(_feature, selection) {
+        calls.push(selection.novelId);
+        return { requestHash: hash, prompt: { system: 's', user: 'u' } };
+      },
+      async review(_feature, selection) {
+        calls.push(selection.novelId);
+        return { kind: 'work_analysis_candidates', items: [] };
+      }
+    }
+  });
+  const request = {
+    featureKey: 'work-analysis',
+    selection: { novelId: '1', episodeIds: ['2'] }
+  };
+  const session = api.openSession(request, auth, () => true);
+  request.selection.novelId = '9';
+  await session.prepare();
+  await session.review(candidate);
+  await assert.rejects(session.review(candidate));
+  assert.deepEqual(calls, ['1', '1']);
+  const wrong = api.openSession(request, auth, () => true);
+  await wrong.prepare();
+  await assert.rejects(
+    wrong.review({ ...candidate, requestHash: 'b'.repeat(64) })
+  );
+  assert.deepEqual(calls, ['1', '1', '9']);
+});
+
+test('offline session discards an answer after scope revocation', async () => {
+  let release;
+  let current = true;
+  const api = createOfflineConnectedReview({
+    owner: {
+      async prepare() {
+        return { requestHash: hash, prompt: { system: 's', user: 'u' } };
+      },
+      async review() {
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+        return { kind: 'work_analysis_candidates', items: [] };
+      }
+    }
+  });
+  const session = api.openSession(
+    { featureKey: 'work-analysis', selection: {} },
+    auth,
+    () => current
+  );
+  await session.prepare();
+  const result = session.review(candidate);
+  current = false;
+  release();
+  await assert.rejects(result, {
+    message: 'AI_OFFLINE_HANDOFF_UNAVAILABLE'
+  });
+  await assert.rejects(session.review(candidate));
+});

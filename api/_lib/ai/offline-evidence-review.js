@@ -980,7 +980,183 @@ export function createOfflineOwnerEvidenceReader({
     return { input, prepared, requestHash, review };
   }
 
+  // The current work comes from the existing authenticated page scope.
+  // Read only selection metadata; never return manuscript or comment text.
+  async function catalog(featureKey, scope, token) {
+    exactFields(scope, ['novelId']);
+    const novelId = positiveId(scope.novelId);
+    if (!Number.isSafeInteger(Number(novelId))) invalid();
+    const manuscript = [
+      'work-analysis',
+      'character-consistency',
+      'timeline-foreshadowing',
+      'writing-assistant',
+      'prepublish-check',
+      'promotion-assistant',
+      'analytics-copilot',
+      'reader-dropoff-analysis',
+      'virtual-beta-reader',
+      'publishing-preparation'
+    ].includes(featureKey);
+    const comments = ['comment-summary', 'comment-reply-assistant'].includes(
+      featureKey
+    );
+    const analytics = [
+      'analytics-copilot',
+      'reader-dropoff-analysis',
+      'author-growth-report'
+    ].includes(featureKey);
+    const thumbnail = featureKey === 'thumbnail-coordinator';
+    if (
+      !manuscript &&
+      !comments &&
+      !analytics &&
+      !thumbnail &&
+      featureKey !== 'title-synopsis-ab'
+    ) {
+      invalid();
+    }
+    if (typeof token !== 'string' || !/^\S{16,4096}$/u.test(token)) invalid();
+    const identity = await verifyUser(token);
+    const actorId = identity?.data?.user?.id;
+    if (identity?.error || typeof actorId !== 'string' || !actorId) invalid();
+    const args = { bearerToken: token, actorId, novelId };
+    const before = await checkSession(args);
+    if (before?.active !== true || !before.binding) invalid();
+    const client = await createAuthorClient({ token, actorId });
+    async function readNovel() {
+      const result = await client
+        .from('novels')
+        .select('id,user_id,title,status')
+        .eq('id', novelId)
+        .eq('user_id', actorId)
+        .maybeSingle();
+      const row = result?.data;
+      if (result?.error || !row || positiveId(row.id) !== novelId) invalid();
+      assertAiWorkAccess({
+        principal: { id: actorId },
+        novel: row,
+        audience: 'author'
+      });
+      if (comments && row.status !== 'published') invalid();
+      return {
+        id: novelId,
+        label: boundedText(row.title, 200),
+        status: row.status
+      };
+    }
+    const novel = await readNovel();
+    const result = { novels: [{ id: novel.id, label: novel.label }] };
+    async function readPlan() {
+      const value = await client
+        .from('profiles')
+        .select('id,plan')
+        .eq('id', actorId)
+        .maybeSingle();
+      if (value?.error || value?.data?.id !== actorId) invalid();
+      if (!['standard', 'premium'].includes(value.data.plan)) invalid();
+      return value.data.plan;
+    }
+    if (analytics) result.plan = await readPlan();
+    if (manuscript) {
+      const rows = await client
+        .from('episodes')
+        .select('id,novel_id,user_id,episode_number,status,title')
+        .eq('novel_id', novelId)
+        .eq('user_id', actorId)
+        .limit(201);
+      if (rows?.error || !Array.isArray(rows?.data)) invalid();
+      if (rows.data.length > 200) invalid();
+      const seen = new Set();
+      result.episodes = [];
+      for (const row of rows.data) {
+        const id = positiveId(row?.id);
+        if (!Number.isSafeInteger(Number(id)) || seen.has(id)) invalid();
+        if (positiveId(row.novel_id) !== novelId || row.user_id !== actorId) {
+          invalid();
+        }
+        seen.add(id);
+        if (!['draft', 'published'].includes(row.status)) continue;
+        if (analytics && row.status !== 'published') continue;
+        const number = Number(positiveId(row.episode_number));
+        if (!Number.isSafeInteger(number)) invalid();
+        if (featureKey === 'reader-dropoff-analysis' && number !== 1) continue;
+        result.episodes.push({
+          id,
+          novelId,
+          label: '第' + number + '話 ' + String(row.title || '').slice(0, 120)
+        });
+      }
+    }
+    if (comments) {
+      const rows = await client.rpc('novelight_comment_feed', {
+        p_novel_id: novelId,
+        p_limit: 50
+      });
+      if (rows?.error || !Array.isArray(rows?.data)) invalid();
+      if (rows.data.length > 50) invalid();
+      const seen = new Set();
+      result.comments = [];
+      for (const row of rows.data) {
+        const id = row?.id;
+        const uuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+        if (typeof id !== 'string' || !uuid.test(id) || seen.has(id)) invalid();
+        seen.add(id);
+        if (
+          row.can_moderate !== true ||
+          row.is_hidden !== false ||
+          row.is_spoiler !== false
+        ) {
+          continue;
+        }
+        result.comments.push({
+          id,
+          novelId,
+          label: '公開コメント ' + (result.comments.length + 1)
+        });
+      }
+    }
+    if (thumbnail) {
+      const rows = await client
+        .from('novel_thumbnail_templates')
+        .select('template_key,availability_status')
+        .eq('availability_status', 'active')
+        .limit(201);
+      if (rows?.error || !Array.isArray(rows?.data)) invalid();
+      if (rows.data.length > 200) invalid();
+      const seen = new Set();
+      result.templates = rows.data.map((row) => {
+        const id = row?.template_key;
+        if (
+          typeof id !== 'string' ||
+          !/^[A-Za-z0-9_-]{1,100}$/u.test(id) ||
+          row.availability_status !== 'active' ||
+          seen.has(id)
+        ) {
+          invalid();
+        }
+        seen.add(id);
+        return { id, label: id };
+      });
+    }
+    if (sourceDigest(await readNovel()) !== sourceDigest(novel)) invalid();
+    if (analytics && (await readPlan()) !== result.plan) invalid();
+    const current = await verifyUser(token);
+    if (current?.error || current?.data?.user?.id !== actorId) invalid();
+    const after = await checkSession(args);
+    if (after?.active !== true || after.binding !== before.binding) invalid();
+    return result;
+  }
+
   return Object.freeze({
+    async catalog(featureKey, scope, token) {
+      try {
+        return await catalog(featureKey, scope, token);
+      } catch {
+        invalid();
+      }
+    },
     async prepare(featureKey, selection, token) {
       try {
         const value = await load(featureKey, selection, token);
