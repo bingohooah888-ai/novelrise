@@ -42,7 +42,8 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
     if (url.origin === origin && url.pathname === '/ai-offline-review-test') {
       await route.fulfill({
         contentType: 'text/html',
-        body: '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><body><main id="fixture"></main><script src="/novelight-ai-review-result.js"></script></body></html>'
+        body:
+          '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><body><main id="fixture"></main><script src="/novelight-ai-review-result.js"></script></body></html>'
       });
     } else if (
       url.origin === origin &&
@@ -121,8 +122,7 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
       const presented = pending ? flow.present(pending.ticket, answer) : false;
       const visible = resultRoot.textContent.includes('架空');
       const within =
-        doc.documentElement.scrollWidth <=
-        doc.documentElement.clientWidth + 1;
+        doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1;
       const disabled = formRoot.lastElementChild.disabled;
       revoke();
       output.push({
