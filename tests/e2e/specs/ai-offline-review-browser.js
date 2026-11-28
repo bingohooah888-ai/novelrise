@@ -42,8 +42,12 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
     if (url.origin === origin && url.pathname === '/ai-offline-review-test') {
       await route.fulfill({
         contentType: 'text/html',
-        body:
-          '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><body><main id="fixture"></main><script src="/novelight-ai-review-result.js"></script></body></html>'
+        body: [
+          '<!doctype html><html lang="ja"><meta charset="utf-8">',
+          '<meta name="viewport" content="width=device-width, initial-scale=1">',
+          '<link rel="icon" href="data:,"><body><main id="fixture"></main>',
+          '<script src="/novelight-ai-review-result.js"></script></body></html>'
+        ].join('')
       });
     } else if (
       url.origin === origin &&
@@ -55,7 +59,9 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
       await route.abort();
     }
   });
-  await page.goto('/ai-offline-review-test', { waitUntil: 'domcontentloaded' });
+  await page.goto('/ai-offline-review-test', {
+    waitUntil: 'domcontentloaded'
+  });
   const results = await page.evaluate(async (pairs) => {
     const doc = globalThis.document;
     const api = globalThis.NovelightAiReviewResult;
@@ -112,7 +118,8 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
         } else {
           control.value = '架空の入力';
         }
-        control.dispatchEvent(new globalThis.Event('change', { bubbles: true }));
+        const event = new globalThis.Event('change', { bubbles: true });
+        control.dispatchEvent(event);
       }
       const pending = flow.begin();
       const answer = {
@@ -121,8 +128,8 @@ test('all 26 offline review forms fit and discard revoked scope', async ({
       };
       const presented = pending ? flow.present(pending.ticket, answer) : false;
       const visible = resultRoot.textContent.includes('架空');
-      const within =
-        doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1;
+      const viewport = doc.documentElement;
+      const within = viewport.scrollWidth <= viewport.clientWidth + 1;
       const disabled = formRoot.lastElementChild.disabled;
       revoke();
       output.push({
