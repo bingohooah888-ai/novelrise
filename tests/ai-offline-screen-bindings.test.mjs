@@ -303,3 +303,79 @@ test('locked catalog is never inspected; search reuses only public choices', () 
   assert.equal(tags.childNodes.length, 0);
   assert.equal(root.hidden, true);
 });
+
+test('offline screen rejects hidden catalogs and invalidates on scope change', () => {
+  const { root, doc } = fixture();
+  const resultRoot = doc.createElement('div');
+  root.hidden = true;
+  const inaccessible = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error('hidden catalog must not be inspected');
+      }
+    }
+  );
+  assert.equal(
+    api.buildSelectionForm(root, 'report-triage', inaccessible, false),
+    null
+  );
+  root.hidden = false;
+  const form = api.buildSelectionForm(root, 'report-triage', {}, false);
+  let changed;
+  let unsubscribed = false;
+  const flow = api.createOfflineScreenFlow({
+    formRoot: root,
+    resultRoot,
+    form,
+    feature: 'report-triage',
+    isCurrent: () => true,
+    subscribeScopeChange(callback) {
+      changed = callback;
+      return () => {
+        unsubscribed = true;
+      };
+    }
+  });
+  const pending = flow.begin();
+  assert.ok(pending);
+  const answer = {
+    featureKey: 'report-triage',
+    result: { kind: 'report_review_selection', items: [] }
+  };
+  assert.equal(flow.present(pending.ticket, answer), true);
+  changed();
+  assert.equal(root.childNodes.length, 0);
+  assert.equal(resultRoot.childNodes.length, 0);
+  assert.equal(unsubscribed, true);
+  assert.equal(flow.begin(), null);
+});
+
+test('offline screen rejects an answer after selection changes', () => {
+  const { root, doc } = fixture();
+  const resultRoot = doc.createElement('div');
+  const form = api.buildSelectionForm(root, 'discovery-assistant', {}, false);
+  const input = root.childNodes
+    .flatMap((row) => row.childNodes)
+    .find((row) => row.attributes['data-ai-field'] === 'query');
+  input.value = '冒険';
+  const flow = api.createOfflineScreenFlow({
+    formRoot: root,
+    resultRoot,
+    form,
+    feature: 'discovery-assistant',
+    isCurrent: () => true,
+    subscribeScopeChange: () => () => {}
+  });
+  const pending = flow.begin();
+  assert.ok(pending);
+  input.value = '恋愛';
+  assert.equal(
+    flow.present(pending.ticket, {
+      featureKey: 'discovery-assistant',
+      result: { kind: 'public_metadata_matches', items: [] }
+    }),
+    false
+  );
+  assert.equal(resultRoot.childNodes.length, 0);
+});

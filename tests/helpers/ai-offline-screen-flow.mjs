@@ -113,7 +113,7 @@ function inputFromForm(feature, selection) {
   assert.equal(root.childNodes.at(-1).disabled, true);
   const projected = form.read();
   assert.deepEqual(JSON.parse(JSON.stringify(projected)), input);
-  return projected;
+  return { form, root };
 }
 
 export async function prepareScreenFlow(
@@ -125,21 +125,29 @@ export async function prepareScreenFlow(
 ) {
   const root = testContainer();
   let current = true;
-  const controller = ui.createScreenController(root, [feature], () => current);
-  const input = inputFromForm(feature, selection);
-  const begin = () => controller.begin(feature, input);
+  const { form, root: formRoot } = inputFromForm(feature, selection);
+  const controller = ui.createOfflineScreenFlow({
+    formRoot,
+    resultRoot: root,
+    form,
+    feature,
+    isCurrent: () => current,
+    subscribeScopeChange: () => () => {}
+  });
+  const begin = () => controller.begin();
   const pending = begin();
   assert.ok(pending, feature + ': UI rejected fixture input');
   const api = createOfflineConnectedReview({ [adapter]: reader });
   // Simulate the JSON boundary between browser and server, rather than
   // sharing VM-realm prototypes with the Node fixture.
   const request = JSON.parse(JSON.stringify(pending.request));
-  const prepared = await api.prepare(request, auth);
+  const session = api.openSession(request, auth, () => current);
+  const prepared = await session.prepare();
 
   return {
     ...prepared,
     async review(candidate, expectedText) {
-      const envelope = await api.review(request, auth, candidate);
+      const envelope = await session.review(candidate);
       assert.equal(envelope.featureKey, feature);
       assert.deepEqual(Object.keys(envelope).sort(), ['featureKey', 'result']);
       assert.equal(controller.present(pending.ticket, envelope), true);

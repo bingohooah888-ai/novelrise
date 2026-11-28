@@ -681,6 +681,7 @@
   // In the actual page mount, no catalog is supplied and controls are locked.
   function buildSelectionForm(section, feature, catalog = {}, locked = true) {
     if (!Object.hasOwn(inputSpecs, feature)) return null;
+    if (!locked && !visibleReviewHost(section)) return null;
     // Locked forms never inspect private catalogs.
     catalog = locked ? {} : catalog;
     const doc = section.ownerDocument;
@@ -901,6 +902,117 @@
     return Object.freeze({ read, invalidate, updatePublicSearchChoices });
   }
 
+  // Presentation guard, not an authorization mechanism. A host must also
+  // independently verify the actor and source scope. Never populate a hidden
+  // or detached live DOM with a private catalog or result.
+  function visibleReviewHost(node) {
+    if (!node || node.isConnected === false) return false;
+    const win = node.ownerDocument?.defaultView;
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.inert ||
+          current.getAttribute?.('aria-hidden') === 'true') return false;
+      const style = win?.getComputedStyle?.(current);
+      if (style && (style.display === 'none' ||
+          style.visibility === 'hidden' || style.visibility === 'collapse' ||
+          style.contentVisibility === 'hidden')) return false;
+    }
+    return true;
+  }
+
+  // Unmounted internal/offline host only. No transport, prompt, model output,
+  // credential or execution control is added to the browser. The actual page
+  // mount remains permanently dormant; only an authorized host may use this.
+  function createOfflineScreenFlow({ formRoot, resultRoot, form, feature, isCurrent, subscribeScopeChange }) {
+    if (!form || !Object.hasOwn(inputSpecs, feature) ||
+        typeof isCurrent !== 'function' ||
+        typeof subscribeScopeChange !== 'function') return null;
+    let disposed = false;
+    let pending = null;
+    const current = () => {
+      try {
+        return !disposed && visibleReviewHost(formRoot) &&
+          visibleReviewHost(resultRoot) && isCurrent() === true;
+      } catch {
+        return false;
+      }
+    };
+    const controller = createScreenController(resultRoot, [feature], current);
+    const clear = () => {
+      pending = null;
+      controller.clear();
+    };
+    let unsubscribe = null;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      clear();
+      form.invalidate();
+      formRoot.replaceChildren();
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+    try {
+      unsubscribe = subscribeScopeChange(dispose);
+      if (typeof unsubscribe !== 'function') throw new Error('scope subscription unavailable');
+      if (disposed) {
+        unsubscribe();
+        return null;
+      }
+    } catch {
+      dispose();
+      return null;
+    }
+    formRoot.addEventListener?.('input', clear);
+    formRoot.addEventListener?.('change', clear);
+    const doc = formRoot.ownerDocument;
+    doc?.defaultView?.addEventListener?.('pagehide', dispose);
+    doc?.defaultView?.addEventListener?.('popstate', dispose);
+    doc?.addEventListener?.('visibilitychange', dispose);
+    if (resultRoot.style) {
+      resultRoot.style.minWidth = '0';
+      resultRoot.style.maxWidth = '100%';
+      resultRoot.style.overflowWrap = 'anywhere';
+    }
+    resultRoot.setAttribute?.('aria-live', 'polite');
+    return Object.freeze({
+      clear,
+      dispose,
+      begin() {
+        clear();
+        if (!current()) {
+          dispose();
+          return null;
+        }
+        const selection = form.read();
+        const next = controller.begin(feature, selection);
+        if (!next) return null;
+        pending = { ticket: next.ticket, selection: JSON.stringify(next.request.selection) };
+        return next;
+      },
+      present(ticket, envelope) {
+        if (!current()) {
+          dispose();
+          return false;
+        }
+        const expected = pending;
+        pending = null;
+        if (!expected || expected.ticket !== ticket ||
+            JSON.stringify(form.read()) !== expected.selection) {
+          clear();
+          return false;
+        }
+        return controller.present(ticket, envelope);
+      },
+      fail(code) {
+        if (!current()) {
+          dispose();
+          return;
+        }
+        pending = null;
+        controller.fail(code);
+      }
+    });
+  }
+
   const mounted = new WeakMap();
 
   // All production placements are permanently hidden while Gate A is frozen.
@@ -976,6 +1088,7 @@
     projectSelection,
     createScreenController,
     buildSelectionForm,
+    createOfflineScreenFlow,
     mountDormantPage
   });
 })();
