@@ -20,6 +20,41 @@ insert into auth.users(id,email) values('77777777-7777-4777-8777-777777777773','
 update public.novelight_ai_runtime_settings set enabled=true,user_day_cap_micros=100,user_month_cap_micros=100,
  global_day_cap_micros=100,global_month_cap_micros=100 where singleton=1;
 SQL
+# Two connections contend for 70 each against a global cap of 100.
+for key in c d; do
+  "${DB[@]}" >/dev/null <<SQL &
+set role service_role;
+select public.novelight_ai_reserve_usage('77777777-7777-4777-8777-777777777773','prepublish-check',null,70,repeat('$key',64));
+SQL
+  if [[ "$key" == c ]]; then first=$!; else second=$!; fi
+done
+wait "$first"
+wait "$second"
+"${DB[@]}" <<'SQL'
+do $$ begin
+ if (select count(*) from public.novelight_ai_usage_requests)<>1
+   or (select sum(ceiling_micros) from public.novelight_ai_usage_requests)<>70
+ then raise exception 'Concurrent budget reservation exceeded cap'; end if;
+end $$;
+delete from public.novelight_ai_usage_requests where actor_id='77777777-7777-4777-8777-777777777773' and request_hash in(repeat('c',64),repeat('d',64));
+SQL
+# Same durable operation from two independent workers must reserve once.
+for worker in 1 2; do
+  "${DB[@]}" >/dev/null <<'SQL' &
+set role service_role;
+select public.novelight_ai_reserve_usage('77777777-7777-4777-8777-777777777773','prepublish-check',null,10,repeat('a',64));
+SQL
+  if [[ "$worker" == 1 ]]; then first=$!; else second=$!; fi
+done
+wait "$first"
+wait "$second"
+"${DB[@]}" <<'SQL'
+do $$ begin
+ if (select count(*) from public.novelight_ai_usage_requests)<>1
+ then raise exception 'Concurrent operation duplicated'; end if;
+end $$;
+delete from public.novelight_ai_usage_requests where actor_id='77777777-7777-4777-8777-777777777773' and request_hash=repeat('a',64);
+SQL
 for key in e f; do
   "${DB[@]}" >/dev/null <<SQL &
 set role service_role;
@@ -47,6 +82,17 @@ end $$;
 reset role;
 update public.novelight_ai_runtime_settings set enabled=false,user_day_cap_micros=0,user_month_cap_micros=0,
  global_day_cap_micros=0,global_month_cap_micros=0 where singleton=1;
+SQL
+if "${DB[@]}" -f reports/sql/novelight_ai_prelimited_runtime_ROLLBACK_PROPOSAL.sql >/dev/null 2>&1; then
+  echo 'Rollback incorrectly removed unresolved history' >&2
+  exit 1
+fi
+"${DB[@]}" <<'SQL'
+do $$ begin
+ if (select count(*) from public.novelight_ai_usage_requests)<>2
+   or not exists(select 1 from information_schema.columns where table_schema='public' and table_name='novelight_ai_usage_requests' and column_name='dispatch_claimed')
+ then raise exception 'Rejected rollback changed unresolved history/schema'; end if;
+end $$;
 -- These are known synthetic financial rows, never real billing history.
 delete from public.novelight_ai_usage_requests where actor_id='77777777-7777-4777-8777-777777777773' and request_hash in(repeat('e',64),repeat('f',64));
 delete from auth.users where id='77777777-7777-4777-8777-777777777773';
@@ -54,6 +100,7 @@ SQL
 "${DB[@]}" -f reports/sql/novelight_ai_prelimited_runtime_ROLLBACK_PROPOSAL.sql
 # Compile the aggregate proposal against the real replay schema; no user data.
 "${DB[@]}" -f reports/sql/novelight_ai_reader_cohorts_PROPOSAL.sql
+"${DB[@]}" -f tests/rls/ai-reader-cohorts.sql
 "${DB[@]}" <<'SQL'
 do $$ begin
  if has_function_privilege('anon','public.novelight_author_reader_cohorts(text,integer)','EXECUTE')
@@ -73,7 +120,12 @@ drop function public.novelight_author_reader_cohorts(text,integer);
 do $$ begin
  if exists(select 1 from public.novelight_ai_usage_requests)
    or exists(select 1 from public.novelight_ai_runtime_settings where enabled or user_day_cap_micros<>0 or user_month_cap_micros<>0 or global_day_cap_micros<>0 or global_month_cap_micros<>0)
-   or exists(select 1 from auth.users where id in('77777777-7777-4777-8777-777777777771','77777777-7777-4777-8777-777777777772','77777777-7777-4777-8777-777777777773'))
+   or exists(select 1 from auth.users where id in('77777777-7777-4777-8777-777777777771','77777777-7777-4777-8777-777777777772','77777777-7777-4777-8777-777777777773','77777777-7777-4777-8777-777777777774','77777777-7777-4777-8777-777777777775'))
+   or exists(select 1 from public.novels where id=876123456789002)
+   or exists(select 1 from public.novel_exposure_events where author_id_snapshot='77777777-7777-4777-8777-777777777774')
+   or exists(select 1 from public.novel_exposure_conversions where author_id_snapshot='77777777-7777-4777-8777-777777777774')
+   or to_regprocedure('public.novelight_ai_claim_dispatch(uuid,uuid,text,bigint,text)') is not null
+   or to_regprocedure('public.novelight_author_reader_cohorts(text,integer)') is not null
  then raise exception 'Disposable AI candidate cleanup failed'; end if;
 end $$;
 SQL

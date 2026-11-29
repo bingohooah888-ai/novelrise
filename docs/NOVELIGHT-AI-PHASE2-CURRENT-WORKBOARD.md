@@ -22,7 +22,7 @@
 | 認可付き取得 | 従来31対象の残5 Readerを実装済み。target-reader-analysisもReader/集計SQL案あり。実JWTの新規合格は0件 |
 | 内部handoff | テキスト32機能＋画像専用候補レビュー。実AI/実保存は停止 |
 | 入力フォーム・正式画面入力接続コード | 既存26＋追加6テキスト＋画像準備1＝33。新規分はオフライン合成検証のみ |
-| 今回の局所試験 | Node107件PASS、追加PC/モバイル14件PASS、Prettier3.9.8/変更対象ESLint/差分検査PASS |
+| 今回の局所試験 | Node107件＋SEO同期回帰19件PASS、追加PC/モバイル14件PASS、Prettier3.9.8/変更対象ESLint/差分検査PASS |
 | 既存Staging正式入力接続 | 26/26を維持。今回の追加7は未配備・実環境未実証 |
 | 正式AI完成 | **0/33**、候補全体 **0/36**。Premium固有・コメントBFCacheの既存条件も維持 |
 
@@ -42,6 +42,7 @@
 - GitHub #2999はHEAD `7c6ff401e527cba741d4458e6b28a537960dbe8a`、#2895は `f674bf5ffeeb426568c17175a4d7d0e9dbc10488` のopen Draftを確認し保持。最新mainと候補の `vercel.json` は `git.deploymentEnabled` が `**:false, main:false`。Vercel CLIのread-only GETでproject ID、Repository ID1335499017、rootDirectory=nullを照合した。projectのGit連携自体はenabledだが、rootの全branch停止設定が適用される。[Vercel公式仕様](https://vercel.com/docs/project-configuration/git-configuration)
 - 今回の候補ではVercel設定を変更せず、自動Previewを止める既存設定を維持してpush/PR/CIを行う。新しいPreview/Cloudflare/本番配備は作成しない。
 - CIのSQL試験は `CI=true` と127.0.0.1の固定 `novelight_migration_replay` を要求し、新proposal、同時claim、STOP、日跨ぎ、worker終了後の不明予約保持、role、空台帳rollbackを確認する。候補固有CI/CodeQLの実結果はこの候補のPRを正本とする。この文書のcommit時点では未実行。
+- Draft PR #3000の初回CIでは静的品質、全Browser、RLS/rollbackが合格し、Nodeで話ページとSEO同梱templateの不一致4件を検出した。実配信経路のtemplateを同期し、関連19件が局所合格。候補のSQL試験には上限を争う2接続予約・同一操作の競合・非空台帳のrollback拒否・権限喪失時の拒否、集計RPCの実所有者Standard成功/Free・別作者拒否/小標本両群抑制と残存0確認を補った。更新候補の最終結果はPR #3000を参照する。
 - Gate Aの8要件は前節の対応を維持し、今回のhost/画面/Provider制限を追加した。Node/Browser局所合格と、CIの実PostgreSQL証拠、Stagingの実JWT証拠、Providerの契約/課金/保持証拠を区別する。使い捨てDBで合格してもStaging適用・実AI・本番GOにはしない。
 - 代表機能の実AI前に残る最小条件は、候補CI/CodeQL、今回SQLの隔離Staging適用とrole/STOP確認、既存private session observerの正式供給、exact SHAの保護Preview一回と新経路の実JWT確認、当日価格/為替/同意/一回capの確定、既存一回限りguardと最小hostの正式なserver assembly。これらをまとめて別承認し、最初は非機密の合成一話・一POST・fallback/自動retryなしに限定する。画像の未確定最大額やPremium固有条件を、この代表テキスト試行と混同して足止めしない。
 

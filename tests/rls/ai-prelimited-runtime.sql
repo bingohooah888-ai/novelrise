@@ -57,4 +57,14 @@ begin
   then raise exception 'Late settlement escaped current-period cap'; end if;
 end $$;
 reset role;
+-- Capability loss is fail-closed; no fallback to an elevated/browser role.
+revoke execute on function public.novelight_ai_claim_dispatch(uuid,uuid,text,bigint,text) from service_role;
+set local role service_role;
+do $$ begin
+ begin
+  perform public.novelight_ai_claim_dispatch(null,'77777777-7777-4777-8777-777777777771','prepublish-check',null,repeat('a',64));
+  raise exception 'Revoked dispatch capability still usable';
+ exception when insufficient_privilege then null; end;
+end $$;
+reset role;
 rollback;
