@@ -418,59 +418,156 @@ test('offline form snapshots only the current authorized choices', () => {
   assert.equal(form.read(), null);
 });
 
-test('Staging input ticket survives initial pageshow but not scope revocation', () => {
+function stagingFixture() {
+  const value = fixture();
+  const { doc, client, events } = value;
+  const page = 'admin-reports.html';
+  const session = {
+    user: { id: 'test-admin' },
+    access_token: 'synthetic-token-a'
+  };
+  doc.defaultView.location = {
+    protocol: 'https:',
+    hostname: 'candidate.vercel.app',
+    pathname: '/' + page
+  };
+  client.supabaseUrl = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
+  client.auth.getSession = async () => ({ data: { session } });
+  client.auth.onAuthStateChange = (fn) => {
+    events.set('auth', fn);
+    return { data: { subscription: { unsubscribe() {} } } };
+  };
+  const options = { document: doc, client, page };
+  const ticket = api.beginStagingReadOnlyPage(options);
+  const loaded = {
+    ...options,
+    stagingReadOnly: {
+      ticket,
+      actorId: session.user.id,
+      accessToken: session.access_token
+    }
+  };
+  return { ...value, session, options, loaded };
+}
+
+test('recorded initial SIGNED_IN before successful GET keeps the exact session ticket', async () => {
+  // Recorded on four real Staging pages: recovery SIGNED_IN at ~610-638ms,
+  // then the initial authorized GET succeeds; INITIAL_SESSION may arrive later.
+  for (const order of [
+    ['SIGNED_IN', 'INITIAL_SESSION'],
+    ['INITIAL_SESSION', 'SIGNED_IN'],
+    ['SIGNED_IN'],
+    ['INITIAL_SESSION'],
+    []
+  ]) {
+    const { root, session, events, loaded } = stagingFixture();
+    for (const event of order) events.get('auth')(event, session);
+    events.get('pageshow')?.({ persisted: false });
+    assert.equal(await api.mountDormantPage(loaded), true);
+    assert.equal(root.hidden, false);
+    assert.equal(root.childNodes.length, 3);
+    // Reconfirmation of this exact session is not an account/session change.
+    events.get('auth')('SIGNED_IN', session);
+    events.get('auth')('INITIAL_SESSION', session);
+    assert.equal(root.hidden, false);
+  }
+});
+
+test('Staging input ticket rejects actual auth changes and history restoration', async () => {
+  const changedUser = {
+    user: { id: 'other-admin' },
+    access_token: 'synthetic-token-b'
+  };
+  const changedToken = {
+    user: { id: 'test-admin' },
+    access_token: 'synthetic-token-b'
+  };
+  const revocations = [
+    ['SIGNED_IN', changedUser],
+    ['INITIAL_SESSION', changedUser],
+    ['SIGNED_IN', changedToken],
+    ['SIGNED_IN', null],
+    ['INITIAL_SESSION', null],
+    ['SIGNED_OUT', null],
+    ['TOKEN_REFRESHED', changedToken],
+    [
+      'TOKEN_REFRESHED',
+      { user: { id: 'test-admin' }, access_token: 'synthetic-token-a' }
+    ],
+    ['USER_UPDATED', changedToken],
+    ['PASSWORD_RECOVERY', changedToken]
+  ];
+  for (const beforeGet of [true, false]) {
+    for (const [event, nextSession] of revocations) {
+      const { root, session, events, loaded } = stagingFixture();
+      events.get('auth')('SIGNED_IN', session);
+      if (!beforeGet) assert.equal(await api.mountDormantPage(loaded), true);
+      events.get('auth')(event, nextSession);
+      assert.equal(root.hidden, true, event);
+      assert.equal(root.childNodes.length, 0, event);
+      // Even a later successful response from the old session cannot remount.
+      assert.equal(await api.mountDormantPage(loaded), false, event);
+    }
+  }
   for (const revoke of [
     'pageshow',
     'pagehide',
     'popstate',
     'visibilitychange',
-    'auth',
     'newer-read'
   ]) {
-    const { root, doc, client, events } = fixture();
-    const page = 'admin-reports.html';
-    doc.defaultView.location = {
-      protocol: 'https:',
-      hostname: 'candidate.vercel.app',
-      pathname: '/' + page
-    };
-    client.supabaseUrl = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
-    let unsubscribed = false;
-    client.auth.onAuthStateChange = (fn) => {
-      events.set('auth', fn);
-      return {
-        data: {
-          subscription: {
-            unsubscribe() {
-              unsubscribed = true;
-            }
-          }
-        }
-      };
-    };
-    const options = { document: doc, client, page };
-    const ticket = api.beginStagingReadOnlyPage(options);
-    assert.ok(ticket);
-    events.get('auth')('INITIAL_SESSION');
-    events.get('pageshow')({ persisted: false });
-    assert.equal(unsubscribed, false);
-    const loaded = {
-      ...options,
-      stagingReadOnly: { ticket, actorId: 'test-admin' }
-    };
-    assert.equal(api.mountDormantPage(loaded), true);
-    assert.equal(root.hidden, false);
-    assert.equal(root.childNodes.length, 3);
-    if (revoke === 'newer-read') {
-      assert.ok(api.beginStagingReadOnlyPage(options));
-    } else if (revoke === 'auth') {
-      events.get('auth')('SIGNED_OUT');
-    } else {
-      events.get(revoke)({ persisted: true });
-    }
-    assert.equal(unsubscribed, true);
+    const { root, session, events, loaded, options } = stagingFixture();
+    events.get('auth')('INITIAL_SESSION', session);
+    assert.equal(await api.mountDormantPage(loaded), true);
+    if (revoke === 'newer-read') api.beginStagingReadOnlyPage(options);
+    else events.get(revoke)({ persisted: true });
     assert.equal(root.hidden, true);
     assert.equal(root.childNodes.length, 0);
-    assert.equal(api.mountDormantPage(loaded), false);
+    assert.equal(await api.mountDormantPage(loaded), false);
+  }
+});
+
+test('successful GET actor and token must both match the current SDK session', async () => {
+  for (const response of [
+    { actorId: 'other-admin', accessToken: 'synthetic-token-a' },
+    { actorId: 'test-admin', accessToken: 'synthetic-token-b' },
+    { actorId: 'test-admin' }
+  ]) {
+    const { root, session, events, loaded } = stagingFixture();
+    events.get('auth')('INITIAL_SESSION', session);
+    Object.assign(loaded.stagingReadOnly, { accessToken: undefined }, response);
+    assert.equal(await api.mountDormantPage(loaded), false);
+    assert.equal(root.hidden, true);
+  }
+  // Without any callback, the current SDK session is still checked at mount.
+  const { root, client, loaded } = stagingFixture();
+  client.auth.getSession = async () => ({
+    data: {
+      session: {
+        user: { id: 'other-admin' },
+        access_token: 'synthetic-token-b'
+      }
+    }
+  });
+  assert.equal(await api.mountDormantPage(loaded), false);
+  assert.equal(root.hidden, true);
+});
+
+test('a pending session check cannot revive a revoked or superseded GET ticket', async () => {
+  for (const supersede of [true, false]) {
+    const { root, client, session, events, loaded, options } = stagingFixture();
+    events.get('auth')('SIGNED_IN', session);
+    let resolve;
+    client.auth.getSession = () =>
+      new Promise((done) => {
+        resolve = done;
+      });
+    const pending = api.mountDormantPage(loaded);
+    if (supersede) api.beginStagingReadOnlyPage(options);
+    else events.get('auth')('SIGNED_OUT', null);
+    resolve({ data: { session } });
+    assert.equal(await pending, false);
+    assert.equal(root.hidden, true);
+    assert.equal(root.childNodes.length, 0);
   }
 });

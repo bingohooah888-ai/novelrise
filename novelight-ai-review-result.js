@@ -1131,6 +1131,18 @@
 
   // Called before each existing authorized GET. Old responses cannot
   // restore an input panel after a newer request, navigation or auth change.
+  function stagingSessionScope(session) {
+    if (typeof session?.user?.id !== 'string' || !session.user.id ||
+        session.user.is_anonymous === true ||
+        typeof session.access_token !== 'string' || !session.access_token) return null;
+    return { actorId: session.user.id, accessToken: session.access_token };
+  }
+
+  function sameStagingSession(left, right) {
+    return Boolean(left && right && left.actorId === right.actorId &&
+      left.accessToken === right.accessToken);
+  }
+
   function beginStagingReadOnlyPage({ document, client, page }) {
     const root = stagingInputHost(document, client, page);
     if (!root) return null;
@@ -1142,11 +1154,13 @@
     const win = doc.defaultView;
     let disposed = false;
     let subscription;
+    let authScope = null;
     const forms = [];
     const cleanups = [];
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      authScope = null;
       for (const cleanup of cleanups) cleanup();
       for (const form of forms) form.invalidate();
       root.replaceChildren();
@@ -1164,14 +1178,27 @@
       if (event.persisted !== false) dispose();
     };
     const current = () => !disposed && stagingHosts.get(root)?.ticket === ticket;
-    stagingHosts.set(root, { ticket, current, dispose, forms, cleanups });
+    // Auth recovery may emit SIGNED_IN before INITIAL_SESSION / the first GET.
+    // Accept only one exact user + access-token scope, never an event name alone.
+    const acceptSession = (session) => {
+      const scope = stagingSessionScope(session);
+      if (!current() || !scope || (authScope && !sameStagingSession(authScope, scope))) {
+        dispose();
+        return false;
+      }
+      authScope = scope;
+      return true;
+    };
+    const matchesSession = (session) => sameStagingSession(authScope, stagingSessionScope(session));
+    stagingHosts.set(root, { ticket, current, dispose, forms, cleanups, acceptSession, matchesSession });
     try {
       win.addEventListener('pagehide', dispose);
       win.addEventListener('pageshow', onPageShow);
       win.addEventListener('popstate', dispose);
       doc.addEventListener('visibilitychange', dispose);
-      const registration = client.auth.onAuthStateChange((event) => {
-        if (event !== 'INITIAL_SESSION') dispose();
+      const registration = client.auth.onAuthStateChange((event, session) => {
+        if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') acceptSession(session);
+        else dispose();
       });
       subscription = registration?.data?.subscription;
       if (typeof subscription?.unsubscribe !== 'function' || !current()) {
@@ -1211,7 +1238,7 @@
     if (!host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
     const before = await client.auth.getSession();
     const session = before?.data?.session;
-    if (before?.error || !session?.access_token ||
+    if (before?.error || !host.matchesSession(session) ||
         (actor && session.user?.id !== actor)) throw new Error('unavailable');
     const verified = await client.auth.getUser(session.access_token);
     const user = verified?.data?.user;
@@ -1229,7 +1256,7 @@
       }
     }
     const after = await client.auth.getSession();
-    if (after?.error || after?.data?.session?.access_token !== session.access_token ||
+    if (after?.error || !host.matchesSession(after?.data?.session) ||
         !host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
     return session.access_token;
   }
@@ -1482,7 +1509,7 @@
     });
   }
 
-  function mountStagingReadOnlyPage({ document, client, page, publicChoices, stagingReadOnly }) {
+  async function mountStagingReadOnlyPage({ document, client, page, publicChoices, stagingReadOnly }) {
     const root = stagingInputHost(document, client, page);
     if (!root) return false;
     const reader = page === 'search.html';
@@ -1492,6 +1519,21 @@
     if (!ticket || host?.ticket !== ticket || !host.current()) return false;
     const actor = reader ? null : stagingReadOnly?.actorId;
     if (!reader && (typeof actor !== 'string' || !actor)) {
+      host.dispose();
+      return false;
+    }
+    // Re-check outside the synchronous auth callback. Bind the successful GET's
+    // exact session, including its token, before exposing even the input opener.
+    try {
+      const current = await client.auth.getSession();
+      if (!host.current()) return false;
+      const session = current?.data?.session;
+      if (current?.error || !host.acceptSession(session) ||
+          (!reader && !sameStagingSession(stagingSessionScope(session), stagingReadOnly))) {
+        host.dispose();
+        return false;
+      }
+    } catch {
       host.dispose();
       return false;
     }
@@ -1555,7 +1597,7 @@
   function mountDormantPage(options) {
     try {
       if (stagingInputHost(options.document, options.client, options.page)) {
-        return mountStagingReadOnlyPage(options);
+        return mountStagingReadOnlyPage(options).catch(() => false);
       }
       return mountHiddenScreen(options);
     } catch {
