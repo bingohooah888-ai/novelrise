@@ -63,10 +63,17 @@ function fixture() {
           this.events.set(name, fn);
         },
         appendChild(node) {
+          node.parentElement = this;
           this.childNodes.push(node);
         },
         replaceChildren(...nodes) {
           this.childNodes = nodes;
+          for (const node of nodes) node.parentElement = this;
+        },
+        remove() {
+          const parent = this.parentElement;
+          if (parent) parent.childNodes = parent.childNodes.filter((node) => node !== this);
+          this.parentElement = null;
         },
         setAttribute(name, value) {
           this.attributes[name] = value;
@@ -569,5 +576,145 @@ test('a pending session check cannot revive a revoked or superseded GET ticket',
     assert.equal(await pending, false);
     assert.equal(root.hidden, true);
     assert.equal(root.childNodes.length, 0);
+  }
+});
+
+function authorStagingFixture(page) {
+  const { root, doc, client, events } = fixture();
+  const session = {
+    user: { id: 'test-owner' },
+    access_token: 'synthetic-owner-token'
+  };
+  doc.defaultView.location = {
+    protocol: 'https:',
+    hostname: 'candidate.vercel.app',
+    pathname: '/' + page
+  };
+  doc.defaultView.fetch = async (url) => {
+    assert.equal(url, '/api/staging-environment-facts');
+    return {
+      ok: true,
+      json: async () => ({
+        vercelEnv: 'preview',
+        supabase: { url: 'https://wmlzjgvxgoyrovdhbqbg.supabase.co' }
+      })
+    };
+  };
+  doc.defaultView.NovelightThumbnailComposer = {
+    loadLibrary: async () => ({
+      ready: true,
+      templates: [{ template_key: 'official', availability_status: 'active' }]
+    })
+  };
+  client.supabaseUrl = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
+  client.auth.getSession = async () => ({ data: { session } });
+  client.auth.getUser = async () => ({ data: { user: session.user } });
+  client.auth.onAuthStateChange = (fn) => {
+    events.set('auth', fn);
+    fn('SIGNED_IN', session);
+    return { data: { subscription: { unsubscribe() {} } } };
+  };
+  const rows = {
+    profiles: { plan: 'standard' },
+    novels: [{ id: 1, title: '架空作品', user_id: session.user.id }],
+    episodes: [{ id: 2, novel_id: 1, title: '架空の話', user_id: session.user.id }]
+  };
+  const reads = [];
+  client.from = (table) => {
+    const filters = {};
+    const query = {
+      select() { return query; },
+      eq(key, value) { filters[key] = value; return query; },
+      in(key, value) { filters[key] = value; return query; },
+      order() { return query; },
+      limit: async () => {
+        reads.push({ table, filters });
+        return { data: rows[table] };
+      },
+      single: async () => {
+        reads.push({ table, filters });
+        return { data: rows[table] };
+      }
+    };
+    return query;
+  };
+  client.rpc = async (name, params) => {
+    assert.equal(name, 'novelight_comment_feed');
+    assert.equal(params.p_novel_id, '1');
+    return { data: [{
+      id: '12345678-1234-1234-1234-123456789abc',
+      body: '架空コメント',
+      can_moderate: true,
+      is_hidden: false,
+      is_spoiler: false
+    }] };
+  };
+  const options = {
+    document: doc, client, page,
+    authorReadOnly: {
+      actorId: session.user.id,
+      accessToken: session.access_token,
+      novelId: '1', episodeId: '2'
+    }
+  };
+  return { root, doc, client, events, session, options, rows, reads };
+}
+
+test('all fifteen Staging author forms use only owner-scoped input choices', async () => {
+  for (const [page, count] of [
+    ['story-notes.html', 6],
+    ['episode-edit.html', 2],
+    ['novel-edit.html', 2],
+    ['analytics.html', 3],
+    ['novel.html', 2]
+  ]) {
+    const { root, events, session, options, reads } = authorStagingFixture(page);
+    assert.equal(await api.mountDormantPage(options), true, page);
+    events.get('pageshow')({ persisted: false });
+    events.get('auth')('INITIAL_SESSION', session);
+    assert.equal(reads.length, 0);
+    await root.childNodes[2].events.get('click')();
+    const forms = root.childNodes.filter((node) => node.tag === 'section');
+    assert.equal(forms.length, count, page);
+    assert.ok(forms.every((form) => form.childNodes.at(-1).disabled));
+    assert.ok(reads.filter((read) => read.table !== 'profiles')
+      .every((read) => read.filters.user_id === session.user.id));
+    for (const form of forms) {
+      const work = form.childNodes.flatMap((node) => node.childNodes)
+        .find((node) => node.attributes['data-ai-field'] === 'novelId');
+      assert.ok(work.childNodes.some((node) => node.value === '1'));
+    }
+    events.get('auth')('SIGNED_OUT', null);
+    assert.equal(root.hidden, true);
+    assert.equal(root.childNodes.length, 0);
+    assert.ok(forms.every((form) => form.childNodes.at(-2).disabled));
+  }
+});
+
+test('Staging author input rejects a mismatched session, non-owner row and Free analytics', async () => {
+  {
+    const { root, options } = authorStagingFixture('story-notes.html');
+    options.authorReadOnly.accessToken = 'stale-token';
+    assert.equal(await api.mountDormantPage(options), false);
+    assert.equal(root.hidden, true);
+  }
+  {
+    const { root, options, rows, reads } = authorStagingFixture('episode-edit.html');
+    rows.novels[0].user_id = 'other-owner';
+    assert.equal(await api.mountDormantPage(options), true);
+    await root.childNodes[2].events.get('click')();
+    assert.equal(root.hidden, true);
+    assert.equal(root.childNodes.length, 0);
+    assert.deepEqual(reads.map((row) => row.table), ['novels']);
+  }
+  {
+    const { root, options, rows, reads } = authorStagingFixture('analytics.html');
+    rows.profiles.plan = 'free';
+    assert.equal(await api.mountDormantPage(options), true);
+    await root.childNodes[2].events.get('click')();
+    const forms = root.childNodes.filter((node) => node.tag === 'section');
+    assert.equal(forms.length, 3);
+    assert.ok(forms.every((form) => form.childNodes.at(-2).disabled));
+    assert.deepEqual(reads.map((row) => row.table), ['profiles']);
   }
 });

@@ -1112,13 +1112,18 @@
     'admin-analytics.html': ['error-log-summary', 'kpi-anomaly']
   });
 
+  const stagingAuthorPages = new Set([
+    'story-notes.html', 'episode-edit.html', 'novel-edit.html',
+    'analytics.html', 'novel.html'
+  ]);
+
   // This is only the existing Staging page's input-confirmation surface.
   // The browser bootstrap already validates the preview configuration.
   // Do not add a data route, send a selection, accept a candidate, or
   // enable AI. The existing server APIs remain the authorization boundary.
   function stagingInputHost(document, client, page) {
     const location = document?.defaultView?.location;
-    if (!Object.hasOwn(stagingFeatures, page) ||
+    if ((!Object.hasOwn(stagingFeatures, page) && !stagingAuthorPages.has(page)) ||
         location?.protocol !== 'https:' ||
         !location.hostname.endsWith('.vercel.app') ||
         location.hostname === 'novelrise.vercel.app' ||
@@ -1594,9 +1599,192 @@
   // The existing page code invokes this only from its current access/load
   // path. There is no URL switch, environment switch, or browser-side enable.
   // No private value is read from the page, collected, transmitted or stored.
+
+  // Owner choices are metadata only, under the current authenticated RLS
+  // client. Never accept a browser catalog, a collaborator or a service key.
+  async function readStagingAuthorChoices({ root, client, host, page, scope }) {
+    const actorId = scope.actorId;
+    const check = async () => {
+      await verifyStagingInputActor(root, client, host, null);
+    };
+    const catalog = {};
+    await check();
+    if (page === 'analytics.html') {
+      const result = await client.from('profiles').select('plan')
+        .eq('id', actorId).single();
+      await check();
+      if (result?.error || !result?.data) throw new Error('unavailable');
+      catalog.plan = String(result.data.plan || '').toLowerCase();
+      if (!['standard', 'premium'].includes(catalog.plan)) return catalog;
+    }
+    let query = client.from('novels').select('id,user_id,title').eq('user_id', actorId);
+    if (page !== 'analytics.html') query = query.eq('id', scope.novelId);
+    const works = await query.order('id', { ascending: true }).limit(200);
+    await check();
+    if (works?.error || !Array.isArray(works?.data) || works.data.length > 200 ||
+        (page !== 'analytics.html' && works.data.length !== 1)) {
+      throw new Error('unavailable');
+    }
+    const workIds = new Set();
+    catalog.novels = works.data.map((row) => {
+      const novelId = String(row?.id ?? '');
+      if (!id(novelId) || row.user_id !== actorId || workIds.has(novelId) ||
+          (page !== 'analytics.html' && novelId !== scope.novelId)) {
+        throw new Error('unavailable');
+      }
+      workIds.add(novelId);
+      return { id: novelId, label: String(row.title || '作品 #' + novelId) };
+    });
+    if (['story-notes.html', 'episode-edit.html', 'analytics.html'].includes(page)) {
+      catalog.episodes = [];
+      if (workIds.size) {
+        let episodes = client.from('episodes').select('id,novel_id,user_id,title,episode_number')
+          .eq('user_id', actorId).in('novel_id', [...workIds]);
+        if (page === 'episode-edit.html') episodes = episodes.eq('id', scope.episodeId);
+        const result = await episodes.order('id', { ascending: true }).limit(2000);
+        await check();
+        if (result?.error || !Array.isArray(result?.data) || result.data.length > 2000 ||
+            (page === 'episode-edit.html' && result.data.length !== 1)) {
+          throw new Error('unavailable');
+        }
+        const seen = new Set();
+        catalog.episodes = result.data.map((row) => {
+          const episodeId = String(row?.id ?? '');
+          const novelId = String(row?.novel_id ?? '');
+          if (!id(episodeId) || row.user_id !== actorId || !workIds.has(novelId) ||
+              seen.has(episodeId) ||
+              (page === 'episode-edit.html' && episodeId !== scope.episodeId)) {
+            throw new Error('unavailable');
+          }
+          seen.add(episodeId);
+          return { id: episodeId, novelId,
+            label: String(row.title || '第' + row.episode_number + '話') };
+        });
+      }
+    }
+    if (page === 'novel-edit.html') {
+      // Reuse the official composer's eligibility/geometry checks.
+      const composer = root.ownerDocument.defaultView.NovelightThumbnailComposer;
+      const library = typeof composer?.loadLibrary === 'function'
+        ? await composer.loadLibrary(client) : null;
+      await check();
+      catalog.templates = library?.ready === true && Array.isArray(library.templates)
+        ? library.templates.filter((row) => typeof row?.template_key === 'string' &&
+            safeKey.test(row.template_key) && row.availability_status === 'active')
+          .map((row) => ({ id: row.template_key, label: row.template_key })) : [];
+    }
+    if (page === 'novel.html') {
+      // The existing owner-visible feed supplies its own moderation eligibility.
+      // Retain IDs only, never display or retain comment bodies or user details.
+      const result = await client.rpc('novelight_comment_feed', {
+        p_novel_id: scope.novelId, p_limit: 50
+      });
+      await check();
+      if (result?.error || !Array.isArray(result?.data) || result.data.length > 50) {
+        throw new Error('unavailable');
+      }
+      const seen = new Set();
+      catalog.comments = result.data.filter((row) =>
+        typeof row?.id === 'string' && uuid.test(row.id) &&
+        row.can_moderate === true && row.is_hidden === false && row.is_spoiler === false &&
+        typeof row.body === 'string' && row.body.trim() && row.body.length <= 4000
+      ).map((row) => {
+        if (seen.has(row.id)) throw new Error('unavailable');
+        seen.add(row.id);
+        return { id: row.id, novelId: scope.novelId, label: '公開コメント候補 ' + seen.size };
+      });
+    }
+    await check();
+    return catalog;
+  }
+
+  async function mountStagingAuthorPage({ document, client, page, authorReadOnly }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root || !stagingAuthorPages.has(page)) return false;
+    // The page supplies only the scope of its already successful owner read.
+    // Independently verify that exact session and ownership on the input path.
+    const scope = {
+      actorId: authorReadOnly?.actorId,
+      accessToken: authorReadOnly?.accessToken,
+      novelId: authorReadOnly?.novelId,
+      episodeId: authorReadOnly?.episodeId
+    };
+    const ticket = beginStagingReadOnlyPage({ document, client, page });
+    const host = stagingHosts.get(root);
+    if (!ticket || host?.ticket !== ticket || !host.current()) return false;
+    if (typeof scope.actorId !== 'string' || !scope.actorId ||
+        typeof scope.accessToken !== 'string' || !scope.accessToken ||
+        (page !== 'analytics.html' && !id(scope.novelId)) ||
+        (page === 'episode-edit.html' && !id(scope.episodeId))) {
+      host.dispose();
+      return false;
+    }
+    try {
+      await verifyStagingInputServer(root);
+      const current = await client.auth.getSession();
+      const session = current?.data?.session;
+      if (current?.error || !host.current() ||
+          !sameStagingSession(stagingSessionScope(session), scope) ||
+          !host.acceptSession(session)) {
+        host.dispose();
+        return false;
+      }
+      const verified = await client.auth.getUser(session.access_token);
+      const user = verified?.data?.user;
+      const after = await client.auth.getSession();
+      if (verified?.error || user?.id !== scope.actorId || user.is_anonymous === true ||
+          after?.error || !host.matchesSession(after?.data?.session) || !host.current()) {
+        host.dispose();
+        return false;
+      }
+      const doc = root.ownerDocument;
+      const heading = doc.createElement('h2');
+      heading.textContent = 'Staging限定・作者AI入力確認（実行停止中）';
+      const notice = doc.createElement('p');
+      notice.textContent = '本人の作品・話・対象コメントの選択肢だけを確認します。AI実行・送信はできません。';
+      const open = doc.createElement('button');
+      open.type = 'button';
+      open.textContent = '認証を確認して入力欄を開く';
+      styleControl(open);
+      root.replaceChildren(heading, notice, open);
+      root.hidden = false;
+      open.addEventListener('click', async () => {
+        if (!host.current() || !visibleReviewHost(root) || open.disabled) return;
+        open.disabled = true;
+        try {
+          await verifyStagingInputServer(root);
+          const choices = await readStagingAuthorChoices({ root, client, host, page, scope });
+          if (!host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
+          open.remove();
+          for (const feature of pageFeatures[page]) {
+            const section = doc.createElement('section');
+            const title = doc.createElement('h3');
+            title.textContent = inputSpecs[feature][0];
+            section.appendChild(title);
+            root.appendChild(section);
+            const form = buildSelectionForm(section, feature, choices, false);
+            if (!form) throw new Error('unavailable');
+            host.forms.push(form);
+          }
+        } catch {
+          host.dispose();
+        }
+      });
+      // The access token is only retained by the existing in-memory auth scope.
+      scope.accessToken = null;
+      return true;
+    } catch {
+      host.dispose();
+      return false;
+    }
+  }
+
   function mountDormantPage(options) {
     try {
       if (stagingInputHost(options.document, options.client, options.page)) {
+        if (stagingAuthorPages.has(options.page)) {
+          return mountStagingAuthorPage(options).catch(() => false);
+        }
         return mountStagingReadOnlyPage(options).catch(() => false);
       }
       return mountHiddenScreen(options);
