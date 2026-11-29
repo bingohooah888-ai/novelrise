@@ -72,7 +72,10 @@ function fixture() {
         },
         remove() {
           const parent = this.parentElement;
-          if (parent) parent.childNodes = parent.childNodes.filter((node) => node !== this);
+          if (parent) {
+            const nodes = parent.childNodes;
+            parent.childNodes = nodes.filter((node) => node !== this);
+          }
           this.parentElement = null;
         },
         setAttribute(name, value) {
@@ -616,17 +619,29 @@ function authorStagingFixture(page) {
   };
   const rows = {
     profiles: { plan: 'standard' },
-    novels: [{ id: 1, title: '架空作品', user_id: session.user.id }],
-    episodes: [{ id: 2, novel_id: 1, title: '架空の話', user_id: session.user.id }]
+    novels: [{ id: 1, title: 'Test work', user_id: session.user.id }],
+    episodes: [
+      { id: 2, novel_id: 1, title: 'Test episode', user_id: session.user.id }
+    ]
   };
   const reads = [];
   client.from = (table) => {
     const filters = {};
     const query = {
-      select() { return query; },
-      eq(key, value) { filters[key] = value; return query; },
-      in(key, value) { filters[key] = value; return query; },
-      order() { return query; },
+      select() {
+        return query;
+      },
+      eq(key, value) {
+        filters[key] = value;
+        return query;
+      },
+      in(key, value) {
+        filters[key] = value;
+        return query;
+      },
+      order() {
+        return query;
+      },
       limit: async () => {
         reads.push({ table, filters });
         return { data: rows[table] };
@@ -641,20 +656,27 @@ function authorStagingFixture(page) {
   client.rpc = async (name, params) => {
     assert.equal(name, 'novelight_comment_feed');
     assert.equal(params.p_novel_id, '1');
-    return { data: [{
-      id: '12345678-1234-1234-1234-123456789abc',
-      body: '架空コメント',
-      can_moderate: true,
-      is_hidden: false,
-      is_spoiler: false
-    }] };
+    return {
+      data: [
+        {
+          id: '12345678-1234-1234-1234-123456789abc',
+          body: '架空コメント',
+          can_moderate: true,
+          is_hidden: false,
+          is_spoiler: false
+        }
+      ]
+    };
   };
   const options = {
-    document: doc, client, page,
+    document: doc,
+    client,
+    page,
     authorReadOnly: {
       actorId: session.user.id,
       accessToken: session.access_token,
-      novelId: '1', episodeId: '2'
+      novelId: '1',
+      episodeId: '2'
     }
   };
   return { root, doc, client, events, session, options, rows, reads };
@@ -668,7 +690,8 @@ test('all fifteen Staging author forms use only owner-scoped input choices', asy
     ['analytics.html', 3],
     ['novel.html', 2]
   ]) {
-    const { root, events, session, options, reads } = authorStagingFixture(page);
+    const fixture = authorStagingFixture(page);
+    const { root, events, session, options, reads } = fixture;
     assert.equal(await api.mountDormantPage(options), true, page);
     events.get('pageshow')({ persisted: false });
     events.get('auth')('INITIAL_SESSION', session);
@@ -677,10 +700,14 @@ test('all fifteen Staging author forms use only owner-scoped input choices', asy
     const forms = root.childNodes.filter((node) => node.tag === 'section');
     assert.equal(forms.length, count, page);
     assert.ok(forms.every((form) => form.childNodes.at(-1).disabled));
-    assert.ok(reads.filter((read) => read.table !== 'profiles')
-      .every((read) => read.filters.user_id === session.user.id));
+    assert.ok(
+      reads
+        .filter((read) => read.table !== 'profiles')
+        .every((read) => read.filters.user_id === session.user.id)
+    );
     for (const form of forms) {
-      const work = form.childNodes.flatMap((node) => node.childNodes)
+      const work = form.childNodes
+        .flatMap((node) => node.childNodes)
         .find((node) => node.attributes['data-ai-field'] === 'novelId');
       assert.ok(work.childNodes.some((node) => node.value === '1'));
     }
@@ -691,7 +718,7 @@ test('all fifteen Staging author forms use only owner-scoped input choices', asy
   }
 });
 
-test('Staging author input rejects a mismatched session, non-owner row and Free analytics', async () => {
+test('author input rejects stale session, other owner and Free plan', async () => {
   {
     const { root, options } = authorStagingFixture('story-notes.html');
     options.authorReadOnly.accessToken = 'stale-token';
@@ -699,7 +726,8 @@ test('Staging author input rejects a mismatched session, non-owner row and Free 
     assert.equal(root.hidden, true);
   }
   {
-    const { root, options, rows, reads } = authorStagingFixture('episode-edit.html');
+    const page = 'episode-edit.html';
+    const { root, options, rows, reads } = authorStagingFixture(page);
     rows.novels[0].user_id = 'other-owner';
     assert.equal(await api.mountDormantPage(options), true);
     await root.childNodes[2].events.get('click')();
@@ -708,7 +736,8 @@ test('Staging author input rejects a mismatched session, non-owner row and Free 
     assert.deepEqual(reads.map((row) => row.table), ['novels']);
   }
   {
-    const { root, options, rows, reads } = authorStagingFixture('analytics.html');
+    const page = 'analytics.html';
+    const { root, options, rows, reads } = authorStagingFixture(page);
     rows.profiles.plan = 'free';
     assert.equal(await api.mountDormantPage(options), true);
     await root.childNodes[2].events.get('click')();
