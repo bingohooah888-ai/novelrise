@@ -1152,17 +1152,22 @@
       root.replaceChildren();
       root.hidden = true;
       win.removeEventListener('pagehide', dispose);
-      win.removeEventListener('pageshow', dispose);
+      win.removeEventListener('pageshow', onPageShow);
       win.removeEventListener('popstate', dispose);
       doc.removeEventListener('visibilitychange', dispose);
       subscription?.unsubscribe?.();
       if (stagingHosts.get(root)?.ticket === ticket) stagingHosts.delete(root);
     };
+    // The initial pageshow can precede the authorized GET response.
+    // Only history restoration must revoke the current input ticket.
+    const onPageShow = (event) => {
+      if (event.persisted !== false) dispose();
+    };
     const current = () => !disposed && stagingHosts.get(root)?.ticket === ticket;
     stagingHosts.set(root, { ticket, current, dispose, forms, cleanups });
     try {
       win.addEventListener('pagehide', dispose);
-      win.addEventListener('pageshow', dispose);
+      win.addEventListener('pageshow', onPageShow);
       win.addEventListener('popstate', dispose);
       doc.addEventListener('visibilitychange', dispose);
       const registration = client.auth.onAuthStateChange((event) => {

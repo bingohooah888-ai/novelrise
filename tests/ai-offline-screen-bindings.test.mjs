@@ -65,8 +65,8 @@ function fixture() {
         appendChild(node) {
           this.childNodes.push(node);
         },
-        replaceChildren() {
-          this.childNodes = [];
+        replaceChildren(...nodes) {
+          this.childNodes = nodes;
         },
         setAttribute(name, value) {
           this.attributes[name] = value;
@@ -79,9 +79,15 @@ function fixture() {
     addEventListener(name, fn) {
       events.set(name, fn);
     },
+    removeEventListener(name, fn) {
+      if (events.get(name) === fn) events.delete(name);
+    },
     defaultView: {
       addEventListener(name, fn) {
         events.set(name, fn);
+      },
+      removeEventListener(name, fn) {
+        if (events.get(name) === fn) events.delete(name);
       }
     }
   };
@@ -410,4 +416,61 @@ test('offline form snapshots only the current authorized choices', () => {
   assert.deepEqual(plain(form.read()), { novelId: '1', episodeIds: ['11'] });
   root.hidden = true;
   assert.equal(form.read(), null);
+});
+
+test('Staging input ticket survives initial pageshow but not scope revocation', () => {
+  for (const revoke of [
+    'pageshow',
+    'pagehide',
+    'popstate',
+    'visibilitychange',
+    'auth',
+    'newer-read'
+  ]) {
+    const { root, doc, client, events } = fixture();
+    const page = 'admin-reports.html';
+    doc.defaultView.location = {
+      protocol: 'https:',
+      hostname: 'candidate.vercel.app',
+      pathname: '/' + page
+    };
+    client.supabaseUrl = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
+    let unsubscribed = false;
+    client.auth.onAuthStateChange = (fn) => {
+      events.set('auth', fn);
+      return {
+        data: {
+          subscription: {
+            unsubscribe() {
+              unsubscribed = true;
+            }
+          }
+        }
+      };
+    };
+    const options = { document: doc, client, page };
+    const ticket = api.beginStagingReadOnlyPage(options);
+    assert.ok(ticket);
+    events.get('auth')('INITIAL_SESSION');
+    events.get('pageshow')({ persisted: false });
+    assert.equal(unsubscribed, false);
+    const loaded = {
+      ...options,
+      stagingReadOnly: { ticket, actorId: 'test-admin' }
+    };
+    assert.equal(api.mountDormantPage(loaded), true);
+    assert.equal(root.hidden, false);
+    assert.equal(root.childNodes.length, 3);
+    if (revoke === 'newer-read') {
+      assert.ok(api.beginStagingReadOnlyPage(options));
+    } else if (revoke === 'auth') {
+      events.get('auth')('SIGNED_OUT');
+    } else {
+      events.get(revoke)({ persisted: true });
+    }
+    assert.equal(unsubscribed, true);
+    assert.equal(root.hidden, true);
+    assert.equal(root.childNodes.length, 0);
+    assert.equal(api.mountDormantPage(loaded), false);
+  }
 });
