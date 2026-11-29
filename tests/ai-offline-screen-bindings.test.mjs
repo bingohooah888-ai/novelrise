@@ -733,7 +733,10 @@ test('author input rejects stale session, other owner and Free plan', async () =
     await root.childNodes[2].events.get('click')();
     assert.equal(root.hidden, true);
     assert.equal(root.childNodes.length, 0);
-    assert.deepEqual(reads.map((row) => row.table), ['novels']);
+    assert.deepEqual(
+      reads.map((row) => row.table),
+      ['novels']
+    );
   }
   {
     const page = 'analytics.html';
@@ -744,6 +747,9 @@ test('author input rejects stale session, other owner and Free plan', async () =
     const forms = root.childNodes.filter((node) => node.tag === 'section');
     assert.equal(forms.length, 3);
     assert.ok(forms.every((form) => form.childNodes.at(-2).disabled));
-    assert.deepEqual(reads.map((row) => row.table), ['profiles']);
+    assert.deepEqual(
+      reads.map((row) => row.table),
+      ['profiles']
+    );
   }
 });
