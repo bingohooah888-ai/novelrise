@@ -8,6 +8,7 @@ import {
   projectAiWorkContext
 } from './context.js';
 import { requireAiFeature } from './registry.js';
+import { reviewNovelBibleInference } from './novel-bible-inference-review.js';
 import {
   loadOfflineOfficialThumbnail,
   prepareOfflineSelectionPrompt,
@@ -445,6 +446,37 @@ const QUOTE_FIELDS = 'episodeId, offset (UTF-16), quote (exact, max 240)';
 const PAIR_FIELDS = 'first and second each containing ' + QUOTE_FIELDS;
 const OBSERVATION = 'observation (max 320, a review hypothesis)';
 const TASKS = Object.freeze({
+  'novel-bible': {
+    single: true,
+    review(input) {
+      const episode = input.episodes[0];
+      const items = parseItems(input.modelText, 12);
+      for (const item of items) {
+        if (
+          typeof item.evidence !== 'string' ||
+          !episode.content.slice(0, 4000).includes(item.evidence)
+        )
+          invalid();
+      }
+      const checked = reviewNovelBibleInference({
+        principal: input.principal,
+        novel: input.novel,
+        episode,
+        sourceHash: input.expectedRevisions[String(episode.id)],
+        modelText: JSON.stringify({ suggestions: items })
+      });
+      return {
+        kind: 'novel_bible_candidates',
+        requiresAuthorReview: true,
+        items: checked.candidates
+      };
+    },
+    task:
+      'Extract up to 12 author-review candidates. Each item: ' +
+      'kind (character|relationship|location|world|timeline|event|foreshadowing|other), ' +
+      'key (max 120), summary (max 320), evidence (exact supplied text, max 160). ' +
+      'Never mark a candidate as author-confirmed canon.'
+  },
   'work-analysis': {
     review: reviewWorkAnalysis,
     task:
@@ -703,9 +735,11 @@ export function createOfflineOwnerEvidenceReader({
       'reader-dropoff-analysis'
     ].includes(featureKey);
     const growth = featureKey === 'author-growth-report';
-    const analytics = workAnalytics || growth;
+    const target = featureKey === 'target-reader-analysis';
+    const analytics = workAnalytics || growth || target;
     const thumbnail = featureKey === 'thumbnail-coordinator';
-    const manuscript = !metadataOnly && !commentOnly && !growth && !thumbnail;
+    const manuscript =
+      !metadataOnly && !commentOnly && !growth && !thumbnail && !target;
     if (manuscript && !workAnalytics && !Object.hasOwn(TASKS, featureKey)) {
       invalid();
     }
@@ -821,12 +855,29 @@ export function createOfflineOwnerEvidenceReader({
       const result = await client.rpc(
         growth
           ? 'novelight_author_analytics_timeseries'
-          : 'novelight_author_exposure_funnel_v2',
-        { p_days: days }
+          : target
+            ? 'novelight_author_reader_cohorts'
+            : 'novelight_author_exposure_funnel_v2',
+        target ? { p_novel_id: novelId, p_days: days } : { p_days: days }
       );
       if (result?.error || !Array.isArray(result?.data)) invalid();
       const rows = result.data;
-      if (growth) {
+      if (target) {
+        if (
+          rows.length !== 2 ||
+          rows.some((row) => row.novel_id !== novelId || row.days !== days)
+        )
+          invalid();
+        input.snapshot = {
+          novelId,
+          days,
+          groups: rows.map((row) => ({
+            group: row.cohort_group,
+            started: row.started,
+            continued: row.continued
+          }))
+        };
+      } else if (growth) {
         if (rows.length !== days) invalid();
         const keys = [
           'current_first_episode_reads_10s',
@@ -987,6 +1038,7 @@ export function createOfflineOwnerEvidenceReader({
     const novelId = positiveId(scope.novelId);
     if (!Number.isSafeInteger(Number(novelId))) invalid();
     const manuscript = [
+      'novel-bible',
       'work-analysis',
       'character-consistency',
       'timeline-foreshadowing',
@@ -1002,6 +1054,7 @@ export function createOfflineOwnerEvidenceReader({
       featureKey
     );
     const analytics = [
+      'target-reader-analysis',
       'analytics-copilot',
       'reader-dropoff-analysis',
       'author-growth-report'

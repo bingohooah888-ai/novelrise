@@ -155,7 +155,7 @@ test('real page mount stays hidden, disabled and clears on auth or navigation', 
   );
   assert.equal(root.hidden, true);
   const sections = root.childNodes.filter((node) => node.tag === 'section');
-  assert.equal(sections.length, 6);
+  assert.equal(sections.length, 7);
   for (const section of sections) {
     assert.equal(section.childNodes.at(-1).disabled, true);
   }
@@ -682,12 +682,12 @@ function authorStagingFixture(page) {
   return { root, doc, client, events, session, options, rows, reads };
 }
 
-test('all fifteen Staging author forms use only owner-scoped input choices', async () => {
+test('expanded Staging author forms use only owner-scoped input choices', async () => {
   for (const [page, count] of [
-    ['story-notes.html', 6],
+    ['story-notes.html', 7],
     ['episode-edit.html', 2],
-    ['novel-edit.html', 2],
-    ['analytics.html', 3],
+    ['novel-edit.html', 3],
+    ['analytics.html', 4],
     ['novel.html', 2]
   ]) {
     const fixture = authorStagingFixture(page);
@@ -745,11 +745,218 @@ test('author input rejects stale session, other owner and Free plan', async () =
     assert.equal(await api.mountDormantPage(options), true);
     await root.childNodes[2].events.get('click')();
     const forms = root.childNodes.filter((node) => node.tag === 'section');
-    assert.equal(forms.length, 3);
+    assert.equal(forms.length, 4);
     assert.ok(forms.every((form) => form.childNodes.at(-2).disabled));
     assert.deepEqual(
       reads.map((row) => row.table),
       ['profiles']
     );
+  }
+});
+
+test('six additional text selections and image preparation use bounded existing form contracts', () => {
+  const selections = {
+    'novel-bible': { novelId: '1', episodeIds: ['2'] },
+    'target-reader-analysis': { novelId: '1', days: 30 },
+    'who-is-this-character': {
+      novelId: '1',
+      episodeIds: ['2'],
+      characterName: '凛'
+    },
+    'spoiler-safe-recap': { novelId: '1', episodeIds: ['2'] },
+    'spoiler-safe-glossary': { novelId: '1', episodeIds: ['2'] },
+    'spoiler-comment-detection': {
+      novelId: '1',
+      episodeIds: ['2'],
+      commentIds: ['12345678-1234-1234-1234-123456789abc'],
+      referenceEpisodeIds: ['3']
+    },
+    'art-generation': {
+      novelId: '1',
+      purpose: 'cover',
+      brief: '架空の風景',
+      rightsConfirmed: true
+    }
+  };
+  for (const [feature, selection] of Object.entries(selections)) {
+    assert.deepEqual(
+      plain(api.projectSelection(feature, selection)),
+      selection
+    );
+    assert.equal(
+      api.projectSelection(feature, { ...selection, manuscript: 'forged' }),
+      null
+    );
+  }
+  assert.equal(
+    api.projectSelection('novel-bible', {
+      novelId: '1',
+      episodeIds: ['2', '3']
+    }),
+    null
+  );
+  assert.equal(
+    api.projectSelection('art-generation', {
+      ...selections['art-generation'],
+      rightsConfirmed: false
+    }),
+    null
+  );
+});
+
+function readerStagingFixture() {
+  const f = authorStagingFixture('episode.html');
+  f.options.readerReadOnly = { ...f.options.authorReadOnly };
+  f.rows.novels[0].status = 'published';
+  f.rows.novels[0].content_rating = 'general';
+  Object.assign(f.rows.episodes[0], {
+    status: 'published',
+    episode_number: 1,
+    first_published_at: null,
+    scheduled_publish_at: null
+  });
+  f.rows.episodes.push({
+    id: 3,
+    novel_id: 1,
+    status: 'published',
+    episode_number: 2,
+    first_published_at: null,
+    scheduled_publish_at: null
+  });
+  const from = f.client.from;
+  f.client.from = (table) => {
+    const query = from(table);
+    query.maybeSingle = async () => ({ data: f.rows[table][0] });
+    return query;
+  };
+  const rpc = f.client.rpc;
+  f.completeHistory = true;
+  f.client.rpc = async (name, params) =>
+    name === 'novelight_reader_history_stats'
+      ? {
+          data: {
+            history: [{ novel_id: '1', episode_id: '2', episode_number: 1 }],
+            semantics: { history_kind: 'first_valid_read_per_episode' },
+            summary: { valid_read_episode_count: f.completeHistory ? 1 : 101 }
+          }
+        }
+      : rpc(name, params);
+  return f;
+}
+
+test('reader page connects four initial panels, filters eligible choices and clears on logout or history restore', async () => {
+  for (const event of ['auth', 'pagehide', 'pageshow']) {
+    const f = readerStagingFixture();
+    assert.equal(await api.mountDormantPage(f.options), true);
+    f.events.get('auth')('INITIAL_SESSION', f.session);
+    await f.root.childNodes[2].events.get('click')();
+    const panels = f.root.childNodes.filter((node) => node.tag === 'section');
+    assert.equal(panels.length, 4);
+    const fields = panels
+      .flatMap((node) => node.childNodes.flatMap((child) => child.childNodes))
+      .filter((node) => node.attributes['data-ai-field']);
+    for (const work of fields.filter(
+      (node) => node.attributes['data-ai-field'] === 'novelId'
+    )) {
+      work.value = '1';
+      work.events.get('change')();
+    }
+    const episodes = fields.filter(
+      (node) => node.attributes['data-ai-field'] === 'episodeIds'
+    );
+    assert.ok(
+      episodes.every((node) =>
+        node.childNodes.some((option) => option.value === '2')
+      )
+    );
+    assert.ok(
+      episodes.every(
+        (node) => !node.childNodes.some((option) => option.value === '3')
+      )
+    );
+    const future = fields.find(
+      (node) => node.attributes['data-ai-field'] === 'referenceEpisodeIds'
+    );
+    assert.ok(future.childNodes.some((option) => option.value === '3'));
+    if (event === 'auth') f.events.get(event)('SIGNED_OUT', null);
+    else f.events.get(event)({ persisted: true });
+    assert.equal(f.root.childNodes.length, 0);
+    assert.equal(f.root.hidden, true);
+    assert.ok(fields.every((node) => node.disabled && node.value === ''));
+  }
+});
+
+test('incomplete reader history blocks spoiler references while retaining independent reader panels', async () => {
+  const f = readerStagingFixture();
+  f.completeHistory = false;
+  assert.equal(await api.mountDormantPage(f.options), true);
+  await f.root.childNodes[2].events.get('click')();
+  const panels = f.root.childNodes.filter((node) => node.tag === 'section');
+  assert.equal(panels.length, 4);
+  for (const work of panels
+    .flatMap((node) => node.childNodes.flatMap((child) => child.childNodes))
+    .filter((node) => node.attributes['data-ai-field'] === 'novelId')) {
+    work.value = '1';
+    work.events.get('change')();
+  }
+  const field = panels
+    .flatMap((node) => node.childNodes.flatMap((child) => child.childNodes))
+    .find((node) => node.attributes['data-ai-field'] === 'referenceEpisodeIds');
+  assert.equal(field.childNodes.length, 0);
+});
+
+test('new validated result kinds reuse text-only rendering and current-scope checks', () => {
+  for (const [feature, kind, selection] of [
+    [
+      'novel-bible',
+      'novel_bible_candidates',
+      { novelId: '1', episodeIds: ['2'] }
+    ],
+    [
+      'target-reader-analysis',
+      'observed_aggregate_only',
+      { novelId: '1', days: 30 }
+    ],
+    [
+      'who-is-this-character',
+      'character_source_excerpts',
+      { novelId: '1', episodeIds: ['2'], characterName: '凛' }
+    ],
+    [
+      'spoiler-safe-recap',
+      'source_excerpts_only',
+      { novelId: '1', episodeIds: ['2'] }
+    ],
+    [
+      'spoiler-safe-glossary',
+      'source_terms_only',
+      { novelId: '1', episodeIds: ['2'] }
+    ],
+    [
+      'spoiler-comment-detection',
+      'spoiler_warning_candidates',
+      {
+        novelId: '1',
+        episodeIds: ['2'],
+        commentIds: ['12345678-1234-1234-1234-123456789abc'],
+        referenceEpisodeIds: ['3']
+      }
+    ]
+  ]) {
+    const { root } = fixture();
+    let current = true;
+    const screen = api.createScreenController(root, [feature], () => current);
+    const prepared = screen.begin(feature, selection);
+    assert.ok(prepared);
+    assert.equal(
+      screen.present(prepared.ticket, {
+        featureKey: feature,
+        result: { kind, items: [{ quote: '<script>not markup</script>' }] }
+      }),
+      true
+    );
+    current = false;
+    screen.clear();
+    assert.equal(root.childNodes.length, 0);
   }
 });

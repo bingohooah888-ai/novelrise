@@ -175,7 +175,7 @@ function spoilerSources(input) {
   for (const row of comments) {
     exactFields(row, ['id', 'novelId', 'body', 'visible']);
     if (String(row.novelId) !== String(novel.id)) invalid();
-    if (row.visible !== true || source.has(id(row.id))) invalid();
+    if (row.visible !== true || source.has(authorCommentId(row.id))) invalid();
     source.set(row.id, text(row.body, 4000));
   }
   const ref = new Map();
@@ -218,7 +218,7 @@ export function reviewSpoilerCommentCandidates(input) {
   const seen = new Set();
   const items = result.items.map((item) => {
     exactFields(item, ['commentId', 'referenceId']);
-    const commentId = id(item.commentId);
+    const commentId = authorCommentId(item.commentId);
     const term = ref.get(id(item.referenceId));
     if (!term || !source.get(commentId)?.includes(term)) invalid();
     if (seen.has(commentId)) invalid();

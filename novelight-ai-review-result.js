@@ -4,6 +4,13 @@
 (() => {
   'use strict';
   const labels = Object.freeze({
+    novel_bible_candidates: '作品カルテの確認候補',
+    character_source_excerpts: '既読範囲の人物情報',
+    source_excerpts_only: '既読範囲の振り返り',
+    source_terms_only: '既読範囲の用語',
+    spoiler_warning_candidates: 'ネタバレ注意の確認候補',
+    observed_aggregate_only: '作品内の新規・再訪比較',
+    art_generation_candidate: 'AI画像の確認候補',
     work_analysis_candidates: '作品分析の候補',
     character_consistency_candidates: '人物設定の確認候補',
     timeline_foreshadowing_candidates: '時系列・伏線の確認候補',
@@ -34,6 +41,12 @@
 
   const fields = Object.freeze({
     title: 'タイトル',
+    summary: '候補の説明',
+    evidence: '根拠の原文',
+    term: '用語',
+    group: '観測群',
+    width: '幅',
+    height: '高さ',
     kind: '種別',
     perspective: '観点',
     observation: '確認仮説',
@@ -96,6 +109,12 @@
   function addRecord(parent, row) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return;
     for (const name of Object.keys(fields)) add(parent, name, row[name]);
+    if (typeof row.factKind === 'string') add(parent, 'kind', row.factKind);
+    if (typeof row.factKey === 'string') add(parent, 'key', row.factKey);
+    if (row.factPayload && typeof row.factPayload === 'object') {
+      add(parent, 'summary', row.factPayload.summary);
+      add(parent, 'evidence', row.factPayload.evidence);
+    }
     if (Array.isArray(row.passages)) {
       for (const passage of row.passages.slice(0, 2)) {
         addRecord(parent, passage);
@@ -103,10 +122,50 @@
     }
   }
 
+  const renderedImages = new WeakMap();
+  function clearResult(container) {
+    renderedImages.get(container)?.();
+    container.replaceChildren();
+  }
+
+  function renderImageCandidate(container, result) {
+    const doc = container.ownerDocument;
+    const win = doc.defaultView;
+    const encoded = result.pngBase64;
+    if (typeof encoded !== 'string' || encoded.length > 5592408 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ||
+        !Number.isSafeInteger(result.width) || !Number.isSafeInteger(result.height) ||
+        result.width < 1 || result.height < 1 || result.width > 4096 || result.height > 4096 || result.width * result.height > 4194304 ||
+        typeof win?.atob !== 'function' || !win.URL?.createObjectURL) return false;
+    let bytes;
+    try { const binary = win.atob(encoded); bytes = Uint8Array.from(binary, character => character.charCodeAt(0)); } catch { return false; }
+    if (bytes.length > 4194304 || bytes.length < 24 ||
+        ![137,80,78,71,13,10,26,10].every((value,index) => bytes[index] === value)) return false;
+    const dimensions = new DataView(bytes.buffer);
+    if (dimensions.getUint32(16) !== result.width || dimensions.getUint32(20) !== result.height) return false;
+    const url = win.URL.createObjectURL(new win.Blob([bytes], { type: 'image/png' }));
+    const image = doc.createElement('img');
+    image.alt = 'AI生成画像の候補。権利・内容の確認前で未公開です。';
+    image.width = result.width; image.height = result.height; image.style.maxWidth = '100%'; image.style.height = 'auto';
+    const clear = () => clearResult(container);
+    const restore = event => { if (event.persisted !== false) clear(); };
+    const dispose = () => {
+      win.URL.revokeObjectURL(url); image.removeAttribute('src');
+      win.removeEventListener('pagehide', clear); win.removeEventListener('pageshow', restore);
+      win.removeEventListener('popstate', clear); doc.removeEventListener('visibilitychange', clear);
+      renderedImages.delete(container);
+    };
+    renderedImages.set(container, dispose);
+    win.addEventListener('pagehide', clear); win.addEventListener('pageshow', restore);
+    win.addEventListener('popstate', clear); doc.addEventListener('visibilitychange', clear);
+    image.addEventListener('error', () => { if (renderedImages.get(container) === dispose) clear(); }, { once: true });
+    image.src = url; container.appendChild(image);
+    return true;
+  }
+
   function render(container, envelope) {
     // Clear old content before checking any new response. Never keep stale
     // private results when a request fails or the caller clears the panel.
-    container.replaceChildren();
+    clearResult(container);
     if (!visibleReviewHost(container)) return false;
     const result = envelope?.result;
     if (!result || !Object.hasOwn(labels, result.kind)) return false;
@@ -121,6 +180,13 @@
     // Do not display arbitrary fields, credentials, hashes, HTML or URLs.
     addRecord(container, result);
     const limits = {
+      novel_bible_candidates: '作者が確認する候補です。正式設定への保存や自動確定はしません。',
+      character_source_excerpts: '確認済みの既読話だけを参照します。',
+      source_excerpts_only: '選択した既読範囲の原文抜粋です。',
+      source_terms_only: '選択した既読範囲に登場する用語だけを示します。',
+      spoiler_warning_candidates: '内容の詳細は表示せず、コメントの注意候補だけを示します。',
+      observed_aggregate_only: '露出経由の10秒閲覧記録です。属性や原因を推測しません。',
+      art_generation_candidate: 'AI生成画像の候補です。権利・内容の確認後も自動公開しません。',
       work_analysis_candidates: '分析は原文に基づく確認候補であり、作品の評価点ではありません。',
       character_consistency_candidates: '2つの引用箇所を確認してください。矛盾の確定ではありません。',
       timeline_foreshadowing_candidates: '本文の記載順は物語内の時系列を証明しません。',
@@ -179,7 +245,7 @@
     }
     let displayedItems = 0;
     let hasCollection = false;
-    for (const key of ['items', 'selections', 'excerpts', 'hypotheses']) {
+    for (const key of ['items', 'selections', 'excerpts', 'hypotheses', 'groups']) {
       if (!Array.isArray(result[key])) continue;
       hasCollection = true;
       for (const row of result[key].slice(0, 12)) {
@@ -197,6 +263,9 @@
       empty.textContent = '表示できる確認候補はありません。問題がないことの証明ではありません。';
       container.appendChild(empty);
     }
+    if (result.kind === 'art_generation_candidate' && !renderImageCandidate(container, result)) {
+      clearResult(container); return false;
+    }
     return true;
   }
 
@@ -206,6 +275,13 @@
   // No raw manuscript, comment body, inquiry body, auth token or model prompt
   // can be passed through this selection object.
   const inputSpecs = Object.freeze({
+    'novel-bible': ['作品カルテ', 'novel_bible_candidates', ['novelId', 'episodeIds']],
+    'target-reader-analysis': ['読者層分析', 'observed_aggregate_only', ['novelId', 'days']],
+    'who-is-this-character': ['この人物は誰？', 'character_source_excerpts', ['novelId', 'episodeIds', 'characterName']],
+    'spoiler-safe-recap': ['既読範囲の振り返り', 'source_excerpts_only', ['novelId', 'episodeIds']],
+    'spoiler-safe-glossary': ['既読範囲の用語集', 'source_terms_only', ['novelId', 'episodeIds']],
+    'spoiler-comment-detection': ['コメントのネタバレ注意', 'spoiler_warning_candidates', ['novelId', 'episodeIds', 'commentIds', 'referenceEpisodeIds']],
+    'art-generation': ['画像生成の準備', 'art_generation_candidate', ['novelId', 'purpose', 'brief', 'rightsConfirmed']],
     "work-analysis": [
       "作品分析",
       "work_analysis_candidates",
@@ -416,6 +492,7 @@
   });
   const pageFeatures = Object.freeze({
     "story-notes.html": [
+      "novel-bible",
       "work-analysis",
       "character-consistency",
       "timeline-foreshadowing",
@@ -428,14 +505,17 @@
       "prepublish-check"
     ],
     "novel-edit.html": [
+      "art-generation",
       "thumbnail-coordinator",
       "title-synopsis-ab"
     ],
     "analytics.html": [
+      "target-reader-analysis",
       "analytics-copilot",
       "reader-dropoff-analysis",
       "author-growth-report"
     ],
+    "episode.html": ["who-is-this-character", "spoiler-safe-recap", "spoiler-safe-glossary", "spoiler-comment-detection"],
     "novel.html": [
       "comment-summary",
       "comment-reply-assistant"
@@ -464,6 +544,11 @@
   });
   const inputLabels = Object.freeze({
     novelId: '作品ID',
+    characterName: '既読範囲で確認したい人物名',
+    referenceEpisodeIds: '注意語の照合対象となる未読の公開話',
+    purpose: '画像の用途',
+    brief: '権利を確認した架空の画像説明',
+    rightsConfirmed: '説明に含む内容の利用権限を確認しました',
     episodeId: '話ID',
     episodeIds: '対象話ID',
     commentId: 'コメントID',
@@ -521,10 +606,10 @@
       const field = value[key];
       if (['novelId', 'episodeId', 'inquiryId'].includes(key)) {
         if (!id(field)) return null;
-      } else if (key === 'episodeIds') {
+      } else if (key === 'episodeIds' || key === 'referenceEpisodeIds') {
         if (!list(field, id, 12)) return null;
         if (
-          ['writing-assistant', 'prepublish-check', 'reader-dropoff-analysis'].includes(feature) &&
+          ['novel-bible', 'writing-assistant', 'prepublish-check', 'reader-dropoff-analysis'].includes(feature) &&
           field.length !== 1
         ) return null;
       } else if (key === 'commentId') {
@@ -542,7 +627,9 @@
         if (typeof field !== 'string' || !safeKey.test(field)) return null;
       } else if (key === 'reviewedBodyHash') {
         if (typeof field !== 'string' || !/^[a-f0-9]{64}$/u.test(field)) return null;
-      } else if (key === 'privacyReviewed') {
+      } else if (key === 'purpose') {
+        if (!['cover', 'illustration', 'character'].includes(field)) return null;
+      } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
         if (field !== true) return null;
       } else if (key === 'ranges') {
         if (!Array.isArray(field) || !field.length || field.length > 8) return null;
@@ -559,7 +646,7 @@
         result[key] = field.map(({ offset, length }) => ({ offset, length }));
         continue;
       } else {
-        const max = key === 'genre' ? 100 : 160;
+        const max = key === 'brief' ? 1000 : key === 'characterName' ? 80 : key === 'genre' ? 100 : 160;
         if (typeof field !== 'string' || field.length > max) return null;
         if (key !== 'genre' && !field.trim()) return null;
       }
@@ -577,7 +664,7 @@
     let pending = null;
     const clear = () => {
       pending = null;
-      container.replaceChildren();
+      clearResult(container);
     };
     return Object.freeze({
       clear,
@@ -620,6 +707,13 @@
 
 
   const formDescriptions = Object.freeze({
+    'novel-bible': '本人の1話から作品カルテの候補を確認します。',
+    'target-reader-analysis': '作品内の新規・再訪の観測群を比較します。小標本は表示しません。',
+    'who-is-this-character': '記録で確認できる既読話と人物名を指定します。',
+    'spoiler-safe-recap': '確認済みの既読話だけを振り返ります。',
+    'spoiler-safe-glossary': '確認済みの既読話に登場する用語だけを確認します。',
+    'spoiler-comment-detection': '最高既読話を含めて既読境界と公開コメントを選びます。未読の名前・本文は表示しません。',
+    'art-generation': '架空の画像説明と用途を準備します。生成・公開は停止中です。第三者の権利を侵害する内容や個人情報を入力しないでください。',
     'work-analysis': '対象話を選択し、原文に基づく改善の観点を確認します。',
     'character-consistency': '複数の話の人物描写を比較します。',
     'timeline-foreshadowing': '時系列や伏線の引用箇所を比較します。',
@@ -652,6 +746,7 @@
     novelId: 'novels',
     episodeId: 'episodes',
     episodeIds: 'episodes',
+    referenceEpisodeIds: 'referenceEpisodes',
     commentId: 'comments',
     commentIds: 'comments',
     inquiryId: 'inquiries',
@@ -680,7 +775,7 @@
   // Only consume a current, already authorization-filtered list supplied
   // by the future approved host. No data fetching or auth inference here.
   // In the actual page mount, no catalog is supplied and controls are locked.
-  function buildSelectionForm(section, feature, catalog = {}, locked = true) {
+  function buildSelectionForm(section, feature, catalog = {}, locked = true, confirmInput = null) {
     if (!Object.hasOwn(inputSpecs, feature)) return null;
     if (!locked && !visibleReviewHost(section)) return null;
     // Locked forms never inspect private catalogs.
@@ -700,9 +795,10 @@
     let review = null;
     let invalidated = false;
     const allowed = new Map();
-    const dependent = new Set(['episodeId', 'episodeIds', 'commentId', 'commentIds']);
+    const dependent = new Set(['episodeId', 'episodeIds', 'commentId', 'commentIds', 'referenceEpisodeIds']);
     const workScoped = keys.includes('novelId');
     const planRestricted = [
+      'target-reader-analysis',
       'analytics-copilot',
       'reader-dropoff-analysis',
       'author-growth-report'
@@ -776,16 +872,18 @@
         label.style.display = 'block';
         label.style.margin = '10px 0';
       }
-      const multi = ['episodeIds', 'commentIds', 'tagIds'].includes(key);
+      const multi = ['episodeIds', 'commentIds', 'tagIds', 'referenceEpisodeIds'].includes(key);
       let control;
-      if (Object.hasOwn(catalogNames, key) || ['days', 'format'].includes(key)) {
+      if (Object.hasOwn(catalogNames, key) || ['days', 'format', 'purpose'].includes(key)) {
         control = doc.createElement('select');
         control.multiple = multi;
         if (multi) {
           control.size = 4;
         }
         let rows = catalog[catalogNames[key]];
-        if (key === 'days') {
+        if (key === 'purpose') {
+          rows = [{ id: 'cover', label: '表紙' }, { id: 'illustration', label: '挿絵' }, { id: 'character', label: '人物イメージ' }];
+        } else if (key === 'days') {
           rows = (feature === 'error-log-summary' ? [1, 7, 30] : [7, 30, 90])
             .map((days) => ({ id: String(days), label: days + '日' }));
         } else if (key === 'format') {
@@ -797,15 +895,15 @@
           ];
         }
         populate(control, key, rows);
-      } else if (key === 'privacyReviewed') {
+      } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
         control = doc.createElement('input');
         control.type = 'checkbox';
         control.checked = false;
-        label.textContent = '個人情報を除いた抜粋であることを確認しました';
+        label.textContent = key === 'rightsConfirmed' ? '説明に含む内容の利用権限を確認しました（権利保証ではありません）' : '個人情報を除いた抜粋であることを確認しました';
       } else {
         control = doc.createElement('textarea');
         control.rows = 2;
-        control.maxLength = 160;
+        control.maxLength = key === 'brief' ? 1000 : key === 'characterName' ? 80 : 160;
         control.placeholder = key === 'query' ? '読みたい作品・確認したい内容' : '例：黄金、静かな幻想';
       }
       control.disabled = blocked || (key === 'privacyReviewed' && !review);
@@ -822,6 +920,10 @@
       const work = inputs.get('novelId')?.value || '';
       if (work === selectedWork) return;
       selectedWork = work;
+      for (const key of ['characterName', 'brief', 'rightsConfirmed']) {
+        const field = inputs.get(key);
+        if (field) { if (field.type === 'checkbox') field.checked = false; else field.value = ''; }
+      }
       for (const key of dependent) {
         const control = inputs.get(key);
         if (control) populate(control, key, catalog[catalogNames[key]]);
@@ -858,7 +960,7 @@
           selection[key] = Array.from(control.selectedOptions, (row) => row.value);
         } else if (key === 'days') {
           selection[key] = Number(control.value);
-        } else if (key === 'privacyReviewed') {
+        } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
           selection[key] = control.checked;
         } else {
           selection[key] = control.value;
@@ -884,16 +986,34 @@
     validate.disabled = blocked;
     validate.textContent = '入力内容を確認';
     styleControl(validate);
-    validate.addEventListener?.('click', () => {
-      status.textContent = read()
+    let confirmationRevision = 0;
+    validate.addEventListener?.('click', async () => {
+      const selection = read();
+      status.textContent = selection
         ? '入力形式を確認しました。AIは実行していません。'
         : '対象や入力内容を確認してください。';
+      if (!selection || typeof confirmInput !== 'function') return;
+      const revision = ++confirmationRevision;
+      validate.disabled = true;
+      try {
+        await confirmInput(selection);
+        if (!invalidated && confirmationRevision === revision) status.textContent = '正式な認可経路と入力対象を確認しました。AIは実行していません。';
+      } catch {
+        if (!invalidated && confirmationRevision === revision) {
+          invalidate();
+          status.textContent = '入力接続は利用できません。対象・認証・サーバー設定を確認してください。';
+        }
+      } finally { if (!invalidated && confirmationRevision === revision) validate.disabled = false; }
     });
     section.appendChild(validate);
     section.addEventListener?.('input', () => {
+      confirmationRevision++;
+      if (!blocked && !invalidated) validate.disabled = false;
       status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。';
     });
     section.addEventListener?.('change', () => {
+      confirmationRevision++;
+      if (!blocked && !invalidated) validate.disabled = false;
       status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。';
     });
 
@@ -906,6 +1026,7 @@
     styleControl(execute);
     section.appendChild(execute);
     function invalidate() {
+      confirmationRevision++;
       invalidated = true;
       catalog = {};
       review = null;
@@ -1116,6 +1237,39 @@
     'story-notes.html', 'episode-edit.html', 'novel-edit.html',
     'analytics.html', 'novel.html'
   ]);
+  const stagingReaderPages = new Set(['episode.html']);
+  const connectedInputFeatures = new Set(['novel-bible', 'target-reader-analysis', 'who-is-this-character',
+    'spoiler-safe-recap', 'spoiler-safe-glossary', 'spoiler-comment-detection', 'art-generation']);
+
+  function formalInputConfirmation(root, client, host, feature) {
+    return async selection => {
+      await verifyStagingInputActor(root, client, host, null);
+      const current = await client.auth.getSession();
+      if (current?.error || !host.matchesSession(current?.data?.session)) throw new Error('unavailable');
+      const controller = new root.ownerDocument.defaultView.AbortController();
+      const timer = root.ownerDocument.defaultView.setTimeout(() => controller.abort(), 8000);
+      const abort = () => controller.abort();
+      host.cleanups.push(abort);
+      try {
+        const response = await root.ownerDocument.defaultView.fetch('/api/ai-input-preview', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+          headers: { 'Content-Type': 'application/json', 'X-Novelight-Input-Preview': '1',
+            Authorization: 'Bearer ' + current.data.session.access_token },
+          body: JSON.stringify({ featureKey: feature, selection })
+        });
+        if (!response.ok) throw new Error('unavailable');
+        const value = await response.json();
+        await verifyStagingInputActor(root, client, host, null);
+        if (!host.current() || value.featureKey !== feature || value.aiEnabled !== false ||
+            !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
+            JSON.stringify(value.selection) !== JSON.stringify(selection)) throw new Error('unavailable');
+      } finally {
+        root.ownerDocument.defaultView.clearTimeout(timer);
+        const index = host.cleanups.indexOf(abort);
+        if (index >= 0) host.cleanups.splice(index, 1);
+      }
+    };
+  }
 
   // This is only the existing Staging page's input-confirmation surface.
   // The browser bootstrap already validates the preview configuration.
@@ -1123,7 +1277,7 @@
   // enable AI. The existing server APIs remain the authorization boundary.
   function stagingInputHost(document, client, page) {
     const location = document?.defaultView?.location;
-    if ((!Object.hasOwn(stagingFeatures, page) && !stagingAuthorPages.has(page)) ||
+    if ((!Object.hasOwn(stagingFeatures, page) && !stagingAuthorPages.has(page) && !stagingReaderPages.has(page)) ||
         location?.protocol !== 'https:' ||
         !location.hostname.endsWith('.vercel.app') ||
         location.hostname === 'novelrise.vercel.app' ||
@@ -1762,7 +1916,8 @@
             title.textContent = inputSpecs[feature][0];
             section.appendChild(title);
             root.appendChild(section);
-            const form = buildSelectionForm(section, feature, choices, false);
+            const form = buildSelectionForm(section, feature, choices, false,
+              connectedInputFeatures.has(feature) ? formalInputConfirmation(root, client, host, feature) : null);
             if (!form) throw new Error('unavailable');
             host.forms.push(form);
           }
@@ -1779,9 +1934,93 @@
     }
   }
 
+  async function mountStagingReaderPage({ document, client, page, readerReadOnly }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root || !stagingReaderPages.has(page)) return false;
+    const ticket = beginStagingReadOnlyPage({ document, client, page });
+    const host = stagingHosts.get(root);
+    const scope = { ...readerReadOnly };
+    if (!ticket || host?.ticket !== ticket || !id(scope.novelId) || !id(scope.episodeId)) {
+      host?.dispose(); return false;
+    }
+    try {
+      await verifyStagingInputServer(root);
+      const current = await client.auth.getSession();
+      const session = current?.data?.session;
+      if (current?.error || !sameStagingSession(stagingSessionScope(session), scope) || !host.acceptSession(session)) throw new Error('unavailable');
+      const identity = await client.auth.getUser(session.access_token);
+      if (identity?.error || identity?.data?.user?.id !== scope.actorId || identity.data.user.is_anonymous === true) throw new Error('unavailable');
+      const after = await client.auth.getSession();
+      if (after?.error || !host.matchesSession(after?.data?.session) || !host.current()) throw new Error('unavailable');
+      scope.accessToken = null;
+      const doc = root.ownerDocument;
+      const heading = doc.createElement('h2'); heading.textContent = 'Staging限定・既読範囲の入力確認';
+      const notice = doc.createElement('p'); notice.textContent = '記録で確認できる既読話だけを選択できます。AI実行は停止中です。';
+      const open = doc.createElement('button'); open.type = 'button';
+      open.textContent = '認証を確認して入力欄を開く'; styleControl(open);
+      root.replaceChildren(heading, notice, open); root.hidden = false;
+      open.addEventListener('click', async () => {
+        if (!host.current() || open.disabled || !visibleReviewHost(root)) return;
+        open.disabled = true;
+        const check = () => verifyStagingInputActor(root, client, host, null);
+        try {
+          await check();
+          const work = await client.from('novels').select('id,status,content_rating').eq('id', scope.novelId).maybeSingle();
+          await check();
+          if (work?.error || String(work?.data?.id) !== scope.novelId || work.data.status !== 'published' || work.data.content_rating !== 'general') throw new Error('unavailable');
+          const history = await client.rpc('novelight_reader_history_stats', { p_limit: 100 });
+          await check();
+          if (history?.error || history?.data?.semantics?.history_kind !== 'first_valid_read_per_episode' ||
+              !Array.isArray(history?.data?.history) || history.data.history.length > 100) throw new Error('unavailable');
+          const readIds = new Set(); let highest = 0;
+          for (const row of history.data.history) {
+            if (String(row.novel_id) !== scope.novelId) continue;
+            if (!id(String(row.episode_id)) || !id(String(row.episode_number)) || readIds.has(String(row.episode_id))) throw new Error('unavailable');
+            readIds.add(String(row.episode_id)); highest = Math.max(highest, Number(row.episode_number));
+          }
+          const episodes = await client.from('episodes').select('id,novel_id,status,episode_number,first_published_at,scheduled_publish_at')
+            .eq('novel_id', scope.novelId).eq('status', 'published').order('id', { ascending: true }).limit(200);
+          await check();
+          if (episodes?.error || !Array.isArray(episodes?.data) || episodes.data.length > 200 ||
+              !episodes.data.some(row => String(row.id) === scope.episodeId)) throw new Error('unavailable');
+          const choices = { novels: [{ id: scope.novelId, label: '現在の公開作品' }], episodes: [], referenceEpisodes: [], comments: [] };
+          const seen = new Set(); const now = Date.now();
+          for (const row of episodes.data) {
+            const episodeId = String(row.id);
+            if (!id(episodeId) || !id(String(row.episode_number)) || seen.has(episodeId) || String(row.novel_id) !== scope.novelId || row.status !== 'published') throw new Error('unavailable');
+            seen.add(episodeId);
+            if ([row.first_published_at, row.scheduled_publish_at].some(value => value !== null && !(typeof value === 'string' && Date.parse(value) <= now))) continue;
+            const item = { id: episodeId, novelId: scope.novelId, label: '第' + row.episode_number + '話' };
+            if (readIds.has(episodeId)) choices.episodes.push(item);
+            else if (history.data.summary?.valid_read_episode_count === history.data.history.length && Number(row.episode_number) > highest) choices.referenceEpisodes.push(item);
+          }
+          try {
+            const feed = await client.rpc('novelight_comment_feed', { p_novel_id: scope.novelId, p_limit: 50 });
+            if (!feed?.error && Array.isArray(feed?.data) && feed.data.length <= 50) {
+              const comments = new Set();
+              for (const row of feed.data) {
+                if (typeof row.id !== 'string' || !uuid.test(row.id) || comments.has(row.id) || row.is_hidden !== false || row.is_spoiler !== false) continue;
+                comments.add(row.id); choices.comments.push({ id: row.id, novelId: scope.novelId, label: '公開コメント ' + comments.size });
+              }
+            }
+          } catch { /* Other reader features remain available without comments. */ }
+          await check(); open.remove();
+          for (const feature of pageFeatures[page]) {
+            const section = doc.createElement('section'); const title = doc.createElement('h3'); title.textContent = inputSpecs[feature][0];
+            section.appendChild(title); root.appendChild(section);
+            const form = buildSelectionForm(section, feature, choices, false, formalInputConfirmation(root, client, host, feature));
+            if (!form) throw new Error('unavailable'); host.forms.push(form);
+          }
+        } catch { host.dispose(); }
+      });
+      return true;
+    } catch { host.dispose(); return false; }
+  }
+
   function mountDormantPage(options) {
     try {
       if (stagingInputHost(options.document, options.client, options.page)) {
+        if (stagingReaderPages.has(options.page)) return mountStagingReaderPage(options).catch(() => false);
         if (stagingAuthorPages.has(options.page)) {
           return mountStagingAuthorPage(options).catch(() => false);
         }

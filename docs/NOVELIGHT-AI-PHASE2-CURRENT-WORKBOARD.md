@@ -1,5 +1,116 @@
 # NOVELIGHT AI 工程②（02-07-05）— 継続用・唯一の現状ボード
 
+## 2026-11-30 継続候補：33機能の入力画面・Reader・既定OFF hostを接続
+
+**この節が最新。下の「ローカル候補」節は直前作業の記録。** OWNERは今回、隔離worktreeの追加実装、`codex/ai-minimum-20261130` へのcommit/push、新Draft PR1件、候補CI/CodeQL、既存CIの使い捨てPostgreSQLだけの試験を承認した。Staging/本番DB・設定・Secret・配備・資格・実AI・追加課金は引き続き未承認、Gate AはNO-GO。
+
+### 今回追加した利用者の導線
+
+- 作品カルテを `story-notes.html`、読者層分析を `analytics.html`、既読範囲の人物確認・振り返り・用語集・コメント注意の4機能を既存 `episode.html` へ接続。既存のフォーム、所有者/プラン確認、認証イベント・ページ離脱・履歴復元時の消去を再利用した。画像の用途・架空説明・権利確認は `novel-edit.html` の同じフォーム部品へ接続した。
+- 追加6テキストと画像準備は、入力確認時だけ同一originの `POST /api/ai-input-preview` へ選択ID等を渡す。正式Readerが読み直したscope hashと選択を返し、prompt/原文/JWT/セッションIDは返さない。取得・応答の期限は8秒。既定OFF、Previewの指定Staging URL/同一publishable設定とAI停止4設定を厳密に要求する。
+- 公開default handlerに正式なprivate session observerは未供給。`NOVELIGHT_AI_INPUT_PREVIEW_ENABLED` は新しい既定OFFの入力専用設定名であり、今回登録・有効化していない。observer不足は503、OFF/本番/分離違反は404。JWTをdecodeしただけの証拠やgetUserだけでactive sessionを偽装しない。既存private observer契約と認可境界を変更せず、未供給を明示して停止する。
+- 既存の内部handoffにserver-only `execute` を接続した。既定OFF、別の外部処理承認、信頼するscope解決を要求し、同じReaderを実行前後に再読込して最小Routerへ渡し、機能別validatorの結果だけを返す。生のmodel textを画面へ渡さない。Providerを公開入力専用APIへ接続していない。
+- 画像は固定の1枚/1024角/low/PNG/非stream/通常moderationのリクエスト準備、上限付きbase64応答の検査、既存owner再確認、信頼するサーバーmoderation能力、ローカルPNG表示までを接続。表示には外部URLを使わずBlob URLを使い、clear/離脱/履歴復元/認証変化で破棄する。生成・upload・保存・自動公開は実装の稼働範囲に含めない。
+
+### 工程別進捗（母数を混同しない）
+
+| 工程 | 現在状態 |
+| --- | --- |
+| MASTER候補／正式開発対象／保留 | 36／33／3。翻訳・音声・盗作補助は保留維持 |
+| 旧「部分実装34/36」 | 撤回を維持。実装の有無だけを正式完成数へ変換しない |
+| テキストprompt/回答validator | 32/32の既存合格を維持、今回変更部分を局所回帰 |
+| 認可付き取得 | 従来31対象の残5 Readerを実装済み。target-reader-analysisもReader/集計SQL案あり。実JWTの新規合格は0件 |
+| 内部handoff | テキスト32機能＋画像専用候補レビュー。実AI/実保存は停止 |
+| 入力フォーム・正式画面入力接続コード | 既存26＋追加6テキスト＋画像準備1＝33。新規分はオフライン合成検証のみ |
+| 今回の局所試験 | Node107件PASS、追加PC/モバイル14件PASS、Prettier3.9.8/変更対象ESLint/差分検査PASS |
+| 既存Staging正式入力接続 | 26/26を維持。今回の追加7は未配備・実環境未実証 |
+| 正式AI完成 | **0/33**、候補全体 **0/36**。Premium固有・コメントBFCacheの既存条件も維持 |
+
+今回のBrowser試験は全外部要求を遮断する合成fixture。文字コード不足によるボタン名不一致はfixtureのUTF-8指定で修正し、アプリの認証処理変更で解決したとは扱わない。離脱イベントの局所試験は実BFCache/Staging証拠の追加ではない。画像は合成PNGであり実AIの出力ではない。
+
+### 公式情報と外部依存条件（2026-11-30確認、実行許可ではない）
+
+- 最新の画像候補にはGPT-Image-2.6 Sunburst/Flareがある。既存の保持条件表でZDR対象として明示される2.5のdated snapshot `gpt-image-2.5-sunburst-2026-09-08` をローカル準備方針へ固定した。2.6の同表への未記載から非対応と断定せず、採用時には確認する。[画像API](https://developers.openai.com/api/reference/resources/images/methods/generate)、[2.5モデル](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst)、[2.6モデル](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst)
+- 2.5 Standardはtext入力$5/百万token・画像出力$30/百万token。固定size/qualityのcalculatorは推定であり、実行前の厳密な最大画像token数を証明したとは扱わない。画像policyは `executionEnabled:false`、`maximumReservationMicros:null` のまま。未知の最大額を推定単価だけで実行可能にしない。[公式料金/画像費用](https://developers.openai.com/api/docs/guides/image-generation#calculating-costs)
+- 代表テキスト候補の既存guardは `gpt-5.6-luna`。現行公式の入力$0.20/百万token・出力$1.20/百万token、cache writeは入力の1.25倍。Routerの入力上限36,000token/出力4,096tokenに対し、入力単価$0.25を使うと最大USD0.0139152。仮に為替上限200円/USD・追加余裕2倍を満たせるなら予約5,566,080microJPY（約5.566円）、試行cap6円以内という参考計算になる。現時点の実行予算は0円、為替・税/地域加算・契約/実model利用資格は未確認なので有効な価格quoteではない。実行直前に再確認し期限付きquoteへ固定する。[Luna公式モデル情報](https://developers.openai.com/api/docs/models/gpt-5.6-luna)
+- テキストの最小経路は `service_tier:default` を明示し、アカウントのauto選択による料金tier変更を避ける。応答のmodel/完了状態/usage不一致や不明な結果は全額予約を保持して停止する。[Responses仕様](https://developers.openai.com/api/reference/resources/responses/methods/create)
+- 通常のabuse monitoringは30日、Imagesのapplication stateはなし。ZDRは対象modelに加え実アカウント側の適格性/設定が必要で、画像入力には安全審査の保持例外がある。`store:false` や対象model名だけで保持0とは宣言しない。最初の合成試行は機密・個人情報・資格を含めず、保持条件を同意に明示する。実アカウント条件は未確認。[公式データ管理](https://developers.openai.com/api/docs/guides/your-data)
+- OpenAIとの間のOutput所有権と、第三者の著作権・商標・肖像等の非侵害は別。説明の利用権限確認と候補の人による確認を要求し、独占性や法的保証を表示しない。画像のprovenanceとmetadata処理方針も実モデル採用前の条件として保持する。[公式Services Agreement](https://openai.com/policies/services-agreement/)
+
+### 配備停止・候補検証・最小残条件
+
+- GitHub #2999はHEAD `7c6ff401e527cba741d4458e6b28a537960dbe8a`、#2895は `f674bf5ffeeb426568c17175a4d7d0e9dbc10488` のopen Draftを確認し保持。最新mainと候補の `vercel.json` は `git.deploymentEnabled` が `**:false, main:false`。Vercel CLIのread-only GETでproject ID、Repository ID1335499017、rootDirectory=nullを照合した。projectのGit連携自体はenabledだが、rootの全branch停止設定が適用される。[Vercel公式仕様](https://vercel.com/docs/project-configuration/git-configuration)
+- 今回の候補ではVercel設定を変更せず、自動Previewを止める既存設定を維持してpush/PR/CIを行う。新しいPreview/Cloudflare/本番配備は作成しない。
+- CIのSQL試験は `CI=true` と127.0.0.1の固定 `novelight_migration_replay` を要求し、新proposal、同時claim、STOP、日跨ぎ、worker終了後の不明予約保持、role、空台帳rollbackを確認する。候補固有CI/CodeQLの実結果はこの候補のPRを正本とする。この文書のcommit時点では未実行。
+- Gate Aの8要件は前節の対応を維持し、今回のhost/画面/Provider制限を追加した。Node/Browser局所合格と、CIの実PostgreSQL証拠、Stagingの実JWT証拠、Providerの契約/課金/保持証拠を区別する。使い捨てDBで合格してもStaging適用・実AI・本番GOにはしない。
+- 代表機能の実AI前に残る最小条件は、候補CI/CodeQL、今回SQLの隔離Staging適用とrole/STOP確認、既存private session observerの正式供給、exact SHAの保護Preview一回と新経路の実JWT確認、当日価格/為替/同意/一回capの確定、既存一回限りguardと最小hostの正式なserver assembly。これらをまとめて別承認し、最初は非機密の合成一話・一POST・fallback/自動retryなしに限定する。画像の未確定最大額やPremium固有条件を、この代表テキスト試行と混同して足止めしない。
+
+## 2026-11-30 現状：対象33機能の不足解消／Gate A事前制限型のローカル候補
+
+この節を現状の正本とし、以下の11月11日以前の段落は履歴として保持する。OWNERの今回承認は既存コード確認・不足実装・Gate A再評価とローカル検証まで。実行状態は **NO-GO**。配備、DB/設定/Secret変更、実AI、課金、資格変更、commit/push、新規PRは実施していない。
+
+### 母数の訂正と進捗
+
+- MASTERの候補は36、Registryの正式開発対象は33。24「AI翻訳」、25「AI音声」、30「盗作補助」は対象外・保留を維持し、Registryは変更しない。
+- 従来の「部分実装34/36」「残り2機能」は、候補・保留機能・非AI補助処理を分離した機能別根拠がなく、正式開発対象33を超えるため撤回する。代わりに、以下の工程別の証拠を使う。数合わせの追加実装はしない。
+- テキスト32機能には既存prompt/回答validatorがあり、画像1機能はRegistryのみだった。今回の画像処理は準備・候補検証までであり、正式機能完成には数えない。「コードが存在する」と「UI/API/実AIまで完成」を区別する。
+
+| 工程 | 最新の根拠付き状態 |
+| --- | --- |
+| MASTER候補／正式開発対象／保留 | 36／33／3 |
+| テキストprompt・回答検証 | 32/32、既存合格を再利用。今回の変更部分だけ回帰検証 |
+| 従来の認可付き取得31機能群 | 26件の実証済み経路＋残5件のローカルReader接続。残5件の実JWT・実ページは未実証 |
+| 32テキスト機能全体の取得 | 上記31件＋target-reader-analysisのReader・未適用集計RPC。実DB/RLS未実証 |
+| オフライン内部接続 | 既存26件を維持、追加6件は内部handoff接続の局所検証済み（公開画面には未接続） |
+| 入力フォーム／実ページ入力接続／PC・モバイル模擬 | 従来対象26/26を維持。追加6件の画面はこの母数に含めない |
+| 読者・管理者／作者／Staging正式入力接続 | 11/11、15/15、26/26。既存証拠を再利用し、再試験なし |
+| 画像生成 | 所有者に束縛したbrief準備、PNG検査・metadata除去・要手動確認まで。model・価格・権利/moderation能力・UI未接続 |
+| 正式AI完成 | 開発対象 **0/33**、MASTER候補 **0/36**。実AI未実行 |
+
+Staging入力26件の正本は `artifacts/pr2999-remaining-six-staging-retry-7c6ff401-20261129.json`。Premium固有条件は未実証。コメント2機能は通常URLではno-storeでBFCacheへ入らず、新documentの履歴reloadで入力0。既存の正式公開revision URLでは同一documentの `pageshow.persisted=true` と入力消去を確認した、という条件を維持する。今回これらの証拠を強めたとは扱わない。
+
+### 今回の機能実装（未mount・保存なし・外部呼出しなし）
+
+1. `novel-bible`：既存owner Readerへ接続し、原文hashと引用範囲を確認して既存inference validatorへ渡す。作者確定事実への自動昇格・保存はしない。
+2. `who-is-this-character`、`spoiler-safe-recap`、`spoiler-safe-glossary`：JWTに束縛した既存 `novelight_reader_history_stats` と公開原文のみを使用。サーバー上の実セッション、既読所属、公開/公開予約日時、原文再読込、レビュー時のhash再照合で失効・変更を拒否する。
+3. `spoiler-comment-detection`：同じ既読境界、正式feedのUUID、公開参照話の人物登場条件を使用。未読の名前・本文・コメント本文をpromptへ渡さず、検査対象のopaque pairのみを使用。履歴100件を超える等で完全な既読境界を証明できなければ拒否する。
+4. `target-reader-analysis`：本人作品とStandard/Premiumを確認するReaderと集計SQL案を実装。既存の露出経由10秒閲覧を作品内の新規/再訪群で集計し、両群まとめて小標本・補集合を抑制する。全読者・読了・属性・因果関係とは表示しない。SQLは未適用。
+5. `art-generation`：既存owner metadata Readerを再利用する画像候補の境界のみを実装。最大4MiB/4Mi pixelsの単一PNG、metadata除去、信頼するサーバーmoderation能力の必須注入、処理後の所有者再確認。画像Provider・upload・保存・公開・有料呼出しはない。
+
+### Gate A最小構成の判定
+
+**条件付きで成立可能。現在の実行解禁は不可。** 既存Router・runtime settings・原価予約台帳・service-only RPC・監査・owner/reader Reader・一回限りProviderガードを再利用する。新しい外部基盤は要らない。Routerの明示的な `prelimited:true` 分岐だけに新方針を実装し、旧構成は凍結・保持する。既定 `enabled:false`、現在のhostは未変更であり自動的に新経路へ切り替わらない。
+
+最小実行順序は、本人/同意/対象認可 → 期限付きの単一model・価格・入出力上限 → 原子的な最大額予約 → 認可再確認 → STOPと同じロック下の一度限りdispatch claim → Provider POST一回 → 完了・usageの確認 → 原価確定 → 本人/対象再確認 → 既存の機能別回答検証・同一画面への表示。最初の実AIは既存のowner一回限りガードも再利用する。新しいoperation IDはサーバーが明示操作へ束縛し、再送時は同じIDを使う必要がある。
+
+| 必須安全要件 | ローカル候補での処理 | 実環境で残る証拠 |
+| --- | --- | --- |
+| 1 意図しない実行防止 | 既定OFF、明示起動、信頼する認可、操作ID、単一経路 | 正式hostへの接続、同意・対象SHA・一回限りガード |
+| 2 課金・予算上限 | UTF-8＋固定overheadの保守的入力上限、出力16〜4096 tokens、期限付き価格、整数切上げ、予約RPC | model固有の入力計数上限、最新単価・為替余裕・契約課金条件、実DB cap競合 |
+| 3 重複実行防止 | actor＋操作IDの永続unique、日付やsource/model変更でも再実行不可、fallbackなし | PostgreSQLで複数接続・再起動・日/月跨ぎの実証 |
+| 4 不正/非公開取得防止 | 既存認可・RLS、取得前後/結果表示前の再確認、hash検証 | 追加6経路の実JWT・SQL/RLS、正式hostの本人/対象束縛 |
+| 5 異常時の機密残存防止 | prompt/本文/JWT/回答を台帳・監査・cacheへ保存しない、画像はmemoryのみ | Providerの保持契約、実host/ログ/エラー/ブラウザ配送条件 |
+| 6 同時実行・切断・timeout | 全待機に期限、原子的claimで全体一件、切断時は結果破棄・再試行なし | 実ロック、プロセスkill、切断の実接続試験 |
+| 7 STOPで拒否 | 予約とclaimは同じruntime行/ロックを確認 | STOP対claimの線形化実証。claim済みの外部処理は取消保証しない |
+| 8 障害時fail-closed | 結果/usage不明は全額予約を保持、以降のdispatchを全体拒否、手動照合のみ | 実DBの権限/障害、照合担当・確認方法。TTLによる自動返金/再開は禁止 |
+
+未解決予約は期間を跨いでも全額を数える。確定が遅れた課金は予約日と確定日の両方の期間に保守的に数える。停止後も既にdispatchされた外部処理は課金し得るため、予約を消したり自動再試行したりしない。未dispatchの予約が残る場合も安全側に保持し、可用性より予算上限を優先する。
+
+OpenAIの `max_output_tokens` は推論tokenも含む上限（[公式API仕様](https://developers.openai.com/api/reference/resources/responses/methods/create)）。この仕様は結果不明時の取消保証ではない。`store:false` をProvider側の全保持免除と解釈せず、契約・対象model・価格の確認は実AI承認前に必要。画像はこのテキスト料金経路では拒否する。
+
+従来のCloudflare Watchdog/Controller、GitHub Actions独立復旧、Supabase独立STOP/census、Preview停止権限、Access/Service Tokenの多サービス連携は、上記の耐久予約・一件claim・結果不明時の全体停止が実証された最小試行では必須手段から外せる。既存コード・PR #2895・調査結果は削除しない。外部処理の即時取消、kill後の自動削除や無停止復旧を保証する構成ではない。それらを要求するリリース範囲へ拡大する場合は再評価する。
+
+### 変更・検証・次工程
+
+- 隔離detached worktree `.codex-worktrees/ai-minimum-20261130`、基準 `7c6ff401e527cba741d4458e6b28a537960dbe8a`。PR #2999の実証済みHEADとPR #2895のHEADは保持。commit/pushなし。
+- 変更に直結するNode局所試験73件PASS、Prettier 3.9.8と既存設定、変更JS/testのESLintを使用。候補固有CI/CodeQLは未実行であり、既存HEADのPASSを新変更のPASSとは扱わない。
+- `reports/sql/novelight_ai_reader_cohorts_PROPOSAL.sql` と `novelight_ai_prelimited_runtime_PROPOSAL.sql` は未適用。後者のrollback案はOFF/4予算0/台帳空を要求し、実課金履歴があれば削除せず停止・照合を要求する。静的契約試験は実DBの構文・権限・並行実行の証拠ではない。
+- 既存の使い捨てDB検証 `scripts/run-rls-integration.sh` に `scripts/check-ai-prelimited-postgres.sh` と `tests/rls/ai-prelimited-runtime.sql` を接続した。CIかつ127.0.0.1の固定replay DBだけで、今回のSQLの役割境界・日/月跨ぎ・遅延確定・2接続claim競合・worker終了後の未確定保持・空台帳rollback・集計SQLのcompileを確認する候補。Bash構文のみローカル確認、実DB試験はまだ実行していない。モデル呼出しは含まれない。
+- 未接続の具体点：追加6テキスト機能の公開入力/結果画面、画像のProvider/権利確認/価格/画面、最小Routerと正式host/機能別reviewの結線、未適用SQLの実DB検証、Premium固有条件。これらを正式完成として加算しない。
+- 最短の次工程はこのローカル候補を独立branchでcommitし、既存2 DraftのHEADを動かさない新Draft候補として必須CI/CodeQL・レビューへ進めること。使い捨てPostgreSQLを使う既存CI内で、今回のSQLだけのrole/競合/STOP/日跨ぎとrollbackを検証する。資格やStagingの変更、Preview、実AIはこの段階に含めない。A1/SQLite等の旧試験は繰り返さない。
+- その後、正式host・不足画面との結線と承認済みの非課金Staging検証をまとめ、安全8要件を満たしたexact候補に対してだけ、最新model/価格/最大金額/一回/再試行なしを指定した別の実AI承認へ進む。実AI合格後は共通経路の証拠を再利用し、各機能固有条件をまとめて確認する。
+- MASTER更新候補：36候補と33開発対象の明記、Gate Aの手段を独立復旧型から要件ベースへ見直す今回方針。MASTER本文は今回変更していない。
+
 **最終内容確認：2026-11-11 JST／Git追跡の継続ボード（source_mainは監査時点の基準SHA）。** 次のチャットでこの文書を必ず最新main・MASTER・AGENTSと照合してから使用する。ここに書かれた過去の承認は再利用不可。これは新たなCloudflare／Staging／Production実行承認ではない。
 
 <!-- CONTINUITY_FINGERPRINT_START -->

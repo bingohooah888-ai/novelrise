@@ -1,10 +1,17 @@
-// Internal offline handoff only. Not a public route. No provider or router,
-// persistence, credentials, HTTP requests, or automatic action is introduced.
+// Internal handoff; the default remains offline. The explicit, server-only
+// execute composition below reuses the prelimited Router and is default OFF.
 // prepare is server-only; never send its prompt to the browser. The response
 // argument to review MUST be the server's candidate, not a browser request.
 import { requireAiFeature } from './registry.js';
+import { createAiRouter } from './router.js';
 
 const FEATURES = Object.freeze({
+  'novel-bible': ['owner', 'novel_bible_candidates'],
+  'target-reader-analysis': ['owner', 'observed_aggregate_only'],
+  'who-is-this-character': ['readerEvidence', 'character_source_excerpts'],
+  'spoiler-safe-recap': ['readerEvidence', 'source_excerpts_only'],
+  'spoiler-safe-glossary': ['readerEvidence', 'source_terms_only'],
+  'spoiler-comment-detection': ['readerEvidence', 'spoiler_warning_candidates'],
   'work-analysis': ['owner', 'work_analysis_candidates'],
   'character-consistency': ['owner', 'character_consistency_candidates'],
   'timeline-foreshadowing': ['owner', 'timeline_foreshadowing_candidates'],
@@ -45,7 +52,7 @@ function exact(value, keys) {
 
 // Adapters must be trusted existing authorization-bound readers, instantiated
 // by an approved host. No dependency is synthesized or granted here.
-export function createOfflineConnectedReview(readers = {}) {
+export function createOfflineConnectedReview(readers = {}, execution = {}) {
   function resolve(request, auth) {
     exact(request, ['featureKey', 'selection']);
     const { featureKey, selection } = request;
@@ -120,6 +127,102 @@ export function createOfflineConnectedReview(readers = {}) {
 
   return Object.freeze({
     ...connected,
+    // Server-only formal host handoff. The defaults never create a Router or
+    // Provider. Scope resolution and consent are trusted server capabilities,
+    // not request fields. Reuse the same source/review path at every boundary.
+    async execute(
+      request,
+      auth,
+      { operationId, signal = null, isCurrent } = {}
+    ) {
+      if (
+        execution.enabled !== true ||
+        execution.externalProcessingApproved !== true ||
+        typeof execution.resolveScope !== 'function' ||
+        typeof isCurrent !== 'function'
+      ) {
+        throw new Error('AI_DISABLED');
+      }
+      let prepared;
+      const deadline = Date.now() + 30000;
+      const bounded = async (action) => {
+        if (Date.now() >= deadline || signal?.aborted || isCurrent() !== true)
+          invalid();
+        let timer;
+        try {
+          return await Promise.race([
+            Promise.resolve().then(action),
+            new Promise((_, reject) => {
+              timer = globalThis.setTimeout(
+                () => reject(new Error('AI_OFFLINE_HANDOFF_UNAVAILABLE')),
+                Math.max(1, deadline - Date.now())
+              );
+            })
+          ]);
+        } finally {
+          globalThis.clearTimeout(timer);
+        }
+      };
+      try {
+        const pinned = globalThis.structuredClone(request);
+        auth = { ...auth };
+        const scope = await bounded(() => execution.resolveScope(pinned, auth));
+        if (!scope?.principal?.id || !scope.revision || isCurrent() !== true)
+          invalid();
+        const sourceScope = JSON.stringify(scope);
+        prepared = await bounded(() => connected.prepare(pinned, auth));
+        const authorize = async () => {
+          if (
+            isCurrent() !== true ||
+            execution.enabled !== true ||
+            execution.externalProcessingApproved !== true
+          )
+            return false;
+          const fresh = await bounded(() =>
+            execution.resolveScope(pinned, auth)
+          );
+          if (JSON.stringify(fresh) !== sourceScope) return false;
+          const read = await bounded(() => connected.prepare(pinned, auth));
+          return (
+            isCurrent() === true && read.requestHash === prepared.requestHash
+          );
+        };
+        const router = createAiRouter({
+          enabled: true,
+          prelimited: true,
+          authorize,
+          budget: execution.budget,
+          audit: execution.audit,
+          providers: execution.providers,
+          routes: execution.routes,
+          ...(execution.now ? { now: execution.now } : {})
+        });
+        const response = await bounded(() =>
+          router.run({
+            ...scope,
+            featureKey: pinned.featureKey,
+            revision: prepared.requestHash,
+            system: prepared.prompt.system,
+            user: prepared.prompt.user,
+            operationId,
+            signal
+          })
+        );
+        if (signal?.aborted || !(await authorize())) invalid();
+        const result = await bounded(() =>
+          connected.review(pinned, auth, {
+            requestHash: prepared.requestHash,
+            modelText: response.text
+          })
+        );
+        if (signal?.aborted || isCurrent() !== true) invalid();
+        return result;
+      } catch {
+        invalid();
+      } finally {
+        prepared = null;
+      }
+    },
     // Catalogs reuse the same authorization-bound source adapters.
     // This is not a route and does not grant permission to mount hidden UI.
     async catalog(request, auth, isCurrent) {
