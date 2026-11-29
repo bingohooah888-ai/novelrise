@@ -1,6 +1,6 @@
 // Formal input-only host. No Provider, execution method, persistence or budget.
-// Default OFF. An approved server composition must supply its existing private
-// session observer; absence never falls back to JWT decoding/getUser alone.
+// Default OFF. The separately approved private boolean observer RPC is required;
+// absence never falls back to JWT decoding/getUser alone or raw auth access.
 import { createClient } from '@supabase/supabase-js';
 import {
   applyAdminSecurityHeaders,
@@ -10,6 +10,8 @@ import { createOfflineOwnerEvidenceReader } from './_lib/ai/offline-evidence-rev
 import { createOfflineReaderEvidenceReader } from './_lib/ai/offline-reader-evidence.js';
 import { createOfflineConnectedReview } from './_lib/ai/offline-connected-review.js';
 import { createOfflineArtReview } from './_lib/ai/offline-art-review.js';
+import { createOfflineOwnerSessionCheck } from './_lib/ai/owner-session-evidence.js';
+import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
 
 const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
 const FEATURES = new Set([
@@ -60,7 +62,8 @@ export function createAiInputPreviewHandler({
     )
       return fail(403, 'AI_ACCESS_DENIED');
     if (
-      typeof checkSession !== 'function' ||
+      (typeof checkSession !== 'function' &&
+        !String(env.SUPABASE_SECRET_KEY || '').startsWith('sb_secret_')) ||
       typeof env.SUPABASE_PUBLISHABLE_KEY !== 'string' ||
       !env.SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_') ||
       env.SUPABASE_PUBLISHABLE_KEY !==
@@ -115,13 +118,53 @@ export function createAiInputPreviewHandler({
           }
         }
       });
+      let observe = checkSession;
+      if (typeof observe !== 'function') {
+        const observer = createClientImpl(STAGING, env.SUPABASE_SECRET_KEY, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false
+          },
+          global: {
+            fetch: (url, options) => {
+              guardTime();
+              return globalThis.fetch(url, {
+                ...options,
+                signal: globalThis.AbortSignal.timeout(
+                  Math.max(1, deadline - Date.now())
+                )
+              });
+            }
+          }
+        });
+        observe = createOfflineOwnerSessionCheck({
+          nowEpochSeconds,
+          verifySignedClaims: async (bearer) => {
+            const value = await client.auth.getClaims(bearer);
+            if (value?.data?.claims?.iss !== STAGING + '/auth/v1')
+              throw new Error('AI_ACCESS_DENIED');
+            return value;
+          },
+          readExistingSession: createOfflinePrivateSessionReader({
+            lookupOneSession: async ({ sessionId, actorId }) => {
+              const value = await observer.rpc('novelight_ai_session_exists', {
+                p_session_id: sessionId,
+                p_actor_id: actorId
+              });
+              if (value?.error) throw new Error('AI_INPUT_PREVIEW_UNAVAILABLE');
+              return value?.data === true;
+            }
+          })
+        });
+      }
       const dependencies = {
         verifyUser: (bearer) => client.auth.getUser(bearer),
         createAuthorClient: async () => client,
         createReaderClient: async () => client,
         checkSession: async (scope) => {
           guardTime();
-          const value = await checkSession(scope);
+          const value = await observe(scope);
           guardTime();
           return value;
         },
@@ -166,6 +209,6 @@ export function createAiInputPreviewHandler({
   };
 }
 
-// An explicitly approved private session observer must be supplied by the
-// server assembly before activation; the public default remains unavailable.
+// No setting, Secret or SQL is installed here. Until separately approved and
+// configured, the public default is OFF; a missing RPC always fails closed.
 export default createAiInputPreviewHandler();

@@ -8,7 +8,7 @@
 
 - 作品カルテを `story-notes.html`、読者層分析を `analytics.html`、既読範囲の人物確認・振り返り・用語集・コメント注意の4機能を既存 `episode.html` へ接続。既存のフォーム、所有者/プラン確認、認証イベント・ページ離脱・履歴復元時の消去を再利用した。画像の用途・架空説明・権利確認は `novel-edit.html` の同じフォーム部品へ接続した。
 - 追加6テキストと画像準備は、入力確認時だけ同一originの `POST /api/ai-input-preview` へ選択ID等を渡す。正式Readerが読み直したscope hashと選択を返し、prompt/原文/JWT/セッションIDは返さない。取得・応答の期限は8秒。既定OFF、Previewの指定Staging URL/同一publishable設定とAI停止4設定を厳密に要求する。
-- 公開default handlerに正式なprivate session observerは未供給。`NOVELIGHT_AI_INPUT_PREVIEW_ENABLED` は新しい既定OFFの入力専用設定名であり、今回登録・有効化していない。observer不足は503、OFF/本番/分離違反は404。JWTをdecodeしただけの証拠やgetUserだけでactive sessionを偽装しない。既存private observer契約と認可境界を変更せず、未供給を明示して停止する。
+- 公開default handlerは既存の署名/issuer/subject/session証拠モジュールへ接続した。`NOVELIGHT_AI_INPUT_PREVIEW_ENABLED` は新しい既定OFFの入力専用設定名であり、今回登録・有効化していない。既存Staging Secretのserver clientだけが呼ぶ、正確なsession ID＋actor IDの存在/期限booleanに限定したSQL案を追加した。private schemaの固定SELECT helperのみがdefiner、公開facadeはinvokerかつservice_role限定で、auth schema公開・生テーブル権限付与・JWT decodeによる代用はしない。コードの供給は完了したが、実StagingではSQL未適用。設定不足は503、RPC/証拠不足は拒否、OFF/本番/分離違反は404。
 - 既存の内部handoffにserver-only `execute` を接続した。既定OFF、別の外部処理承認、信頼するscope解決を要求し、同じReaderを実行前後に再読込して最小Routerへ渡し、機能別validatorの結果だけを返す。生のmodel textを画面へ渡さない。Providerを公開入力専用APIへ接続していない。
 - 画像は固定の1枚/1024角/low/PNG/非stream/通常moderationのリクエスト準備、上限付きbase64応答の検査、既存owner再確認、信頼するサーバーmoderation能力、ローカルPNG表示までを接続。表示には外部URLを使わずBlob URLを使い、clear/離脱/履歴復元/認証変化で破棄する。生成・upload・保存・自動公開は実装の稼働範囲に含めない。
 
@@ -22,7 +22,7 @@
 | 認可付き取得 | 従来31対象の残5 Readerを実装済み。target-reader-analysisもReader/集計SQL案あり。実JWTの新規合格は0件 |
 | 内部handoff | テキスト32機能＋画像専用候補レビュー。実AI/実保存は停止 |
 | 入力フォーム・正式画面入力接続コード | 既存26＋追加6テキスト＋画像準備1＝33。新規分はオフライン合成検証のみ |
-| 今回の局所試験 | Node107件＋SEO同期回帰19件PASS、追加PC/モバイル14件PASS、Prettier3.9.8/変更対象ESLint/差分検査PASS |
+| 今回の局所試験 | Node108件＋SEO同期回帰19件PASS、追加PC/モバイル14件PASS、Prettier3.9.8/変更対象ESLint/差分検査PASS |
 | 既存Staging正式入力接続 | 26/26を維持。今回の追加7は未配備・実環境未実証 |
 | 正式AI完成 | **0/33**、候補全体 **0/36**。Premium固有・コメントBFCacheの既存条件も維持 |
 
@@ -43,8 +43,9 @@
 - 今回の候補ではVercel設定を変更せず、自動Previewを止める既存設定を維持してpush/PR/CIを行う。新しいPreview/Cloudflare/本番配備は作成しない。
 - CIのSQL試験は `CI=true` と127.0.0.1の固定 `novelight_migration_replay` を要求し、新proposal、同時claim、STOP、日跨ぎ、worker終了後の不明予約保持、role、空台帳rollbackを確認する。候補固有CI/CodeQLの実結果はこの候補のPRを正本とする。この文書のcommit時点では未実行。
 - Draft PR #3000の初回CIでは静的品質、全Browser、RLS/rollbackが合格し、Nodeで話ページとSEO同梱templateの不一致4件を検出した。実配信経路のtemplateを同期し、関連19件が局所合格。候補のSQL試験には上限を争う2接続予約・同一操作の競合・非空台帳のrollback拒否・権限喪失時の拒否、集計RPCの実所有者Standard成功/Free・別作者拒否/小標本両群抑制と残存0確認を補った。更新候補の最終結果はPR #3000を参照する。
+- `8c5cc5a8` 候補で必須CI/CodeQL/WebKit、強化したPostgreSQL予約/claim/集計/rollbackが合格。その後、入力hostの最後の未供給だったsession observerを、既存署名検証＋service-only boolean RPCへ結線した。これは通常の認可取得に必要な最小DB関数であり、新しい外部基盤・復旧Controller・Auth schema公開はない。`novelight_ai_private_session_PROPOSAL.sql` と対応rollbackは未適用。CIでは最小Auth互換tableを使い、直接Auth SELECTなしのservice成功、subject不一致、削除/期限切れ、browser拒否、rollbackと残存0を検証する。互換fixtureの合格を実Supabase権限や実JWTの証拠とはしない。[公式session仕様](https://supabase.com/docs/guides/auth/sessions)、[関数の権限とprivate helper](https://supabase.com/docs/guides/database/functions)
 - Gate Aの8要件は前節の対応を維持し、今回のhost/画面/Provider制限を追加した。Node/Browser局所合格と、CIの実PostgreSQL証拠、Stagingの実JWT証拠、Providerの契約/課金/保持証拠を区別する。使い捨てDBで合格してもStaging適用・実AI・本番GOにはしない。
-- 代表機能の実AI前に残る最小条件は、候補CI/CodeQL、今回SQLの隔離Staging適用とrole/STOP確認、既存private session observerの正式供給、exact SHAの保護Preview一回と新経路の実JWT確認、当日価格/為替/同意/一回capの確定、既存一回限りguardと最小hostの正式なserver assembly。これらをまとめて別承認し、最初は非機密の合成一話・一POST・fallback/自動retryなしに限定する。画像の未確定最大額やPremium固有条件を、この代表テキスト試行と混同して足止めしない。
+- 代表機能の実AI前に残る最小条件は、最終候補CI/CodeQL、今回3種SQLの隔離Staging適用とrole/STOP確認、exact SHAの保護Preview一回と新経路の実JWT確認、当日価格/為替/保持同意/一回capの確定、既存一回限りguardと最小hostを選択する正式な実行承認。これらをまとめて別承認し、最初は非機密の合成一話・一POST・fallback/自動retryなしに限定する。画像の未確定最大額やPremium固有条件を、この代表テキスト試行と混同して足止めしない。
 
 ## 2026-11-30 現状：対象33機能の不足解消／Gate A事前制限型のローカル候補
 

@@ -117,6 +117,17 @@ do $$ begin
 end $$;
 reset role;
 drop function public.novelight_author_reader_cohorts(text,integer);
+-- Minimal Auth compatibility fixture only. Never alters a pre-existing table.
+do $$ begin
+ if to_regclass('auth.sessions') is not null then raise exception 'Unexpected existing CI session table'; end if;
+end $$;
+create table auth.sessions(id uuid primary key,user_id uuid not null references auth.users(id),not_after timestamptz);
+SQL
+"${DB[@]}" -f reports/sql/novelight_ai_private_session_PROPOSAL.sql
+"${DB[@]}" -f tests/rls/ai-private-session.sql
+"${DB[@]}" -f reports/sql/novelight_ai_private_session_ROLLBACK_PROPOSAL.sql
+"${DB[@]}" <<'SQL'
+drop table auth.sessions;
 do $$ begin
  if exists(select 1 from public.novelight_ai_usage_requests)
    or exists(select 1 from public.novelight_ai_runtime_settings where enabled or user_day_cap_micros<>0 or user_month_cap_micros<>0 or global_day_cap_micros<>0 or global_month_cap_micros<>0)
@@ -126,6 +137,10 @@ do $$ begin
    or exists(select 1 from public.novel_exposure_conversions where author_id_snapshot='77777777-7777-4777-8777-777777777774')
    or to_regprocedure('public.novelight_ai_claim_dispatch(uuid,uuid,text,bigint,text)') is not null
    or to_regprocedure('public.novelight_author_reader_cohorts(text,integer)') is not null
+   or to_regprocedure('public.novelight_ai_session_exists(uuid,uuid)') is not null
+   or to_regnamespace('novelight_ai_session_private') is not null
+   or to_regclass('auth.sessions') is not null
+   or exists(select 1 from auth.users where id in('77777777-7777-4777-8777-777777777776','77777777-7777-4777-8777-777777777778'))
  then raise exception 'Disposable AI candidate cleanup failed'; end if;
 end $$;
 SQL

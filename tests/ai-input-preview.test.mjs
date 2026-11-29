@@ -376,3 +376,76 @@ test('production, wrong project, AI ON or mismatched publishable scope cannot co
     assert.equal(f.state.constructed, 0);
   }
 });
+
+test('default server composition verifies signed claims and uses only the service boolean observer RPC', async () => {
+  const sessionId = '44444444-4444-4444-8444-444444444444';
+  const now = 1800000000;
+  for (const mode of [
+    'active',
+    'revoked',
+    'error',
+    'wrong-issuer',
+    'wrong-subject'
+  ]) {
+    const f = fixture();
+    f.env.SUPABASE_SECRET_KEY = 'sb_secret_fixture';
+    const create = f.dependencies.createClientImpl;
+    const calls = [];
+    const dependencies = {
+      ...f.dependencies,
+      checkSession: undefined,
+      createClientImpl(url, key, options) {
+        assert.equal(url, STAGING);
+        if (key === f.env.SUPABASE_SECRET_KEY)
+          return {
+            async rpc(name, args) {
+              calls.push({ name, args });
+              return {
+                data: mode !== 'revoked',
+                error:
+                  mode === 'error'
+                    ? { message: 'PRIVATE_OBSERVER_DIAGNOSTIC' }
+                    : null
+              };
+            }
+          };
+        const client = create(url, key, options);
+        client.auth.getClaims = async (bearer) => {
+          assert.equal(bearer, TOKEN);
+          return {
+            data: {
+              claims: {
+                iss:
+                  mode === 'wrong-issuer'
+                    ? 'https://foreign.invalid/auth/v1'
+                    : STAGING + '/auth/v1',
+                sub:
+                  mode === 'wrong-subject'
+                    ? '22222222-2222-4222-8222-222222222222'
+                    : ACTOR,
+                session_id: sessionId,
+                role: 'authenticated',
+                aud: 'authenticated',
+                iat: now - 1,
+                exp: now + 1000
+              }
+            }
+          };
+        };
+        return client;
+      }
+    };
+    const response = await f.run('novel-bible', null, dependencies);
+    assert.equal(response.statusCode, mode === 'active' ? 200 : 403);
+    for (const call of calls)
+      assert.deepEqual(call, {
+        name: 'novelight_ai_session_exists',
+        args: { p_session_id: sessionId, p_actor_id: ACTOR }
+      });
+    if (mode.startsWith('wrong')) assert.equal(calls.length, 0);
+    assert.doesNotMatch(
+      JSON.stringify(response.body),
+      /PRIVATE_OBSERVER|sb_secret|44444444|synthetic-input-token/
+    );
+  }
+});
