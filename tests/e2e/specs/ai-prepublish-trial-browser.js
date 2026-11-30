@@ -43,7 +43,7 @@ async function fixture(page, { enabled = true, delayed = false } = {}) {
             sourceHash: 'a'.repeat(64),
             fixtureOnly: true,
             fixtureText: '架空の灯台。',
-            capJPY: 7,
+            capJPY: 250,
             operationId: '77777777-7777-4777-8777-777777777779'
           }
         });

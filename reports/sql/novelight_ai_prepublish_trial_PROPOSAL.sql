@@ -1,5 +1,5 @@
 -- Inert proposal. Activate only by replacing the NULL scope with the exact
--- approved actor/work/operation hash, issued_at/expires_at and <=7 JPY cap.
+-- approved actor/work/operation hash, issued_at/expires_at and <=250 JPY cap.
 -- Uses the existing ledger; global STOP and all normal budgets stay zero.
 begin;
 set local lock_timeout='2s';
@@ -22,8 +22,8 @@ begin
  s:=public.novelight_ai_trial_scope();
  return coalesce(s is not null and s->>'actor_id'=p_actor_id::text and p_feature_key='prepublish-check'
  and p_work_id=5991 and (s->>'work_id')::bigint=p_work_id and s->>'request_hash'=p_request_hash
- and p_request_hash ~ '^[a-f0-9]{64}$' and p_ceiling_micros between 1 and 7000000
- and (s->>'cap_micros')::bigint between p_ceiling_micros and 7000000
+ and p_request_hash ~ '^[a-f0-9]{64}$' and p_ceiling_micros between 1 and 250000000
+ and (s->>'cap_micros')::bigint between p_ceiling_micros and 250000000
  and (s->>'issued_at')::timestamptz<=clock_timestamp() and (s->>'expires_at')::timestamptz>clock_timestamp()
  and (s->>'expires_at')::timestamptz-(s->>'issued_at')::timestamptz between interval '1 second' and interval '1 hour'
  -- Ownership/session are verified by the existing JWT/RLS Reader at the host.

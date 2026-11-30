@@ -5,6 +5,7 @@ import {
   resolvePrepublishTrial,
   createPrepublishTrial,
   TRIAL_TEXT,
+  TRIAL_MAX_INPUT_TOKENS,
   createTrialOpenAiProvider
 } from '../api/_lib/ai/prepublish-trial.js';
 import { createPrepublishTrialHandler } from '../api/ai-prepublish-trial.js';
@@ -18,10 +19,10 @@ const scope = {
   workId: 5991,
   episodeId: 8151,
   model: 'gpt-5.6-luna',
-  capMicros: 7000000,
+  capMicros: 250000000,
   maxOutputTokens: 4096,
-  inputMicrosPerMillion: 110000000,
-  outputMicrosPerMillion: 528000000,
+  inputMicrosPerMillion: 254100000,
+  outputMicrosPerMillion: 457380000,
   providerPrerequisitesVerified: true,
   providerProjectId: 'proj_Synthetic',
   expiresAt: new Date(now + 60000).toISOString()
@@ -63,7 +64,24 @@ test('trial host defaults OFF without constructing clients or Provider', async (
 });
 test('trial config refuses production, drift, broad enablement, expired and excessive prices', () => {
   assert.equal(resolvePrepublishTrial({}), null);
-  assert.equal(resolvePrepublishTrial(env, now).capMicros, 7000000);
+  assert.equal(resolvePrepublishTrial(env, now).capMicros, 250000000);
+  assert.equal(TRIAL_MAX_INPUT_TOKENS, 922000);
+  assert.equal(
+    (922000n * 254100000n + 4096n * 457380000n + 999999n) / 1000000n,
+    236153629n
+  );
+  assert.throws(() =>
+    resolvePrepublishTrial(
+      {
+        ...env,
+        NOVELIGHT_AI_PREPUBLISH_TRIAL_SCOPE: JSON.stringify({
+          ...scope,
+          capMicros: 7000000
+        })
+      },
+      now
+    )
+  );
   for (const changed of [
     { VERCEL_ENV: 'production' },
     { VERCEL_GIT_COMMIT_SHA: 'e'.repeat(40) },
@@ -181,6 +199,8 @@ test('formal handoff uses fixed nonsecret fixture, real owner capability, durabl
   assert.equal(result.result.blocksPublication, false);
   assert.equal(posts, 1);
   assert.equal(settles, 1);
+  // The tiny fixture must not shrink the Provider-specification reservation.
+  assert.equal(row.ceiling_micros, 250000000);
   assert.ok(ownerReads >= 4);
   await assert.rejects(() =>
     trial.execute(

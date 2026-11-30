@@ -4,10 +4,11 @@
 
 - 新経路は運営所有作品5991・話8151の実JWT／署名済みsession／RLS所有者メタデータを再確認する。既存本文は取得しない。Provider入力はソース固定の架空本文のみで、既存prompt・validator・Router・描画・破棄を利用する。これを実作品本文の品質実証と数えない。
 - `NOVELIGHT_AI_PREPUBLISH_TRIAL_APPROVED=true` とserver-only `NOVELIGHT_AI_PREPUBLISH_TRIAL_SCOPE`、専用Secret `NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY` は承認後に対象Previewブランチだけへ設定する。共通AI停止4設定はfalseのまま。
-- scopeは actorId、UUIDv4 operationId、候補sha、workId=5991、episodeId=8151、model=gpt-5.6-luna、capMicros=7000000、maxOutputTokens=4096、input/outputMicrosPerMillion、providerProjectId、providerPrerequisitesVerified=true、expiresAt（最大60分）。runtimeのSHA・branch・Previewホストを検証する。
-- 料金係数の最低値110000000／528000000 microJPY/M tokensは、入力$0.25（cache-write込み）・出力$1.20、200円/USD、税10%、追加係数2から算出。36,000入力上限と4,096出力の最大予約は6,122,688 microJPY。入力のUTF-8 bytes+1,024は既存Routerの保守的上限であり、実モデルの計数適合は実行前に別途確定する。実契約・手数料を確認できなければ設定しない。
+- scopeは actorId、UUIDv4 operationId、候補sha、workId=5991、episodeId=8151、model=gpt-5.6-luna、capMicros=250000000、maxOutputTokens=4096、input/outputMicrosPerMillion、既存providerProjectId=proj_rTaPIZwK7EAgtwQDAggih2s8、providerPrerequisitesVerified=true、expiresAt（最大60分）。runtimeのSHA・branch・Previewホストを検証する。専用プロジェクトを再作成しない。
+- 2026-12-01の限定例外：計数APIは使わず、Provider仕様の最大課金対象で上限を証明する。[モデル仕様](https://developers.openai.com/api/docs/models/gpt-5.6-luna)は文脈全体1,050,000 token・最大入力922,000 token。入力のroles/format等もこの入力枠に含め、生成は全出力（不可視reasoning含む）4,096 tokenに固定する。[料金表](https://developers.openai.com/api/docs/pricing)の長文入力2倍・出力1.5倍と最も高い12h cache-writeを全入力に適用し、入力$1.00/M・出力$1.80/Mを上限にする。入力／cached／writeは総入力内の区分であり、同じ入力を重複加算しない。
+- 最大モデル費用は `(922000 × 1 + 4096 × 1.8) / 1000000 = $0.9293728`。為替<=200円/USD、税<=10%、契約・決済加算合計<=5%、追加安全余裕10%なら236.15362848円（microJPY切上げ236153629）で250円以内。最低料金係数254100000／457380000 microJPY/M tokenでこの仕様上限を検査し、専用reserveアダプターは小さい入力でも250円全額を既存台帳へ原子的に予約する。通常Routerの入力サイズ制限・通常予算・STOPは変更しない。料金表や実契約がこの条件を外れる場合は実行禁止。FX/税/加算の実条件とモデル利用資格は別途実行前確認が必要。
 - READY・正しいSHA・Staging・保護・ブラウザ起動の後、SQLの衝突・既存権限・baselineを確認する。private-session proposalと本proposalだけが必要。通常prelimited runtime proposalを別途有効化する必要はない。
-- 本SQLはscope=NULLで不活性。所有者が確認したscopeのみ、service-only `novelight_ai_trial_scope()` の固定JSONへ安全に設定する。DBキーは actor_id、work_id=5991、固定request_hash（actor+operationのSHA256）、cap_micros<=7000000、issued_at、expires_at。SQL/RPCに未検証の要求値からscopeを発行させない。
+- 本SQLはscope=NULLで不活性。所有者が確認したscopeのみ、service-only `novelight_ai_trial_scope()` の固定JSONへ安全に設定する。DBキーは actor_id、work_id=5991、固定request_hash（actor+operationのSHA256）、cap_micros<=250000000、issued_at、expires_at。SQL/RPCに未検証の要求値からscopeを発行させない。
 - 通常runtimeはSTOP／全予算0を保つ。専用reserve/claimだけが完全一致の1操作を原子的に認める。同じadvisory lockと既存台帳・永続unique indexを再利用し、別利用者・別機能・再実行・結果不明の並走を拒否する。正の予算／claimのStaging実証はまだ行っていない。
 - 画面GETは読取のみ。選択が一致した利用者の明示ボタン操作1回でPOSTする。秘密・prompt・raw回答をブラウザに返さない。返すのは固定架空本文、validated候補、許可リストのusage/receiptだけ。
 - Providerは固定project header、store:false、default tier、tools無し、非stream/background。store:falseは標準監視保持をなくさない。標準最大30日等の契約条件を確認する。fallback/retryはない。

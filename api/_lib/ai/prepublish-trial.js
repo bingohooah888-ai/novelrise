@@ -16,6 +16,9 @@ import {
 import { createOpenAiTextProvider } from './providers.js';
 
 export const TRIAL_FEATURE = 'prepublish-check';
+// Provider-enforced input limit, not an estimate of this fixture's tokens.
+export const TRIAL_MAX_INPUT_TOKENS = 922000;
+export const TRIAL_CAP_MICROS = 250000000;
 export const TRIAL_TEXT =
   '架空の村に、小さな灯台がありました。\n灯台の窓には青い花が飾られていました。\n翌朝、村人は青い花を見つけ、静かにほほえみました。';
 export const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
@@ -53,13 +56,13 @@ export function resolvePrepublishTrial(env, now = Date.now()) {
     scope?.workId !== 5991 ||
     scope?.episodeId !== 8151 ||
     scope?.model !== 'gpt-5.6-luna' ||
-    scope?.capMicros !== 7000000 ||
+    scope?.capMicros !== TRIAL_CAP_MICROS ||
     scope?.maxOutputTokens !== 4096 ||
     scope?.providerPrerequisitesVerified !== true ||
     !Number.isSafeInteger(scope?.inputMicrosPerMillion) ||
-    scope.inputMicrosPerMillion < 110000000 ||
+    scope.inputMicrosPerMillion < 254100000 ||
     !Number.isSafeInteger(scope?.outputMicrosPerMillion) ||
-    scope.outputMicrosPerMillion < 528000000 ||
+    scope.outputMicrosPerMillion < 457380000 ||
     Date.parse(scope.expiresAt) <= now ||
     Date.parse(scope.expiresAt) - now > 3600000 ||
     !Number.isFinite(Date.parse(scope.expiresAt)) ||
@@ -68,11 +71,11 @@ export function resolvePrepublishTrial(env, now = Date.now()) {
     deny();
   // Maximum quote is checked before even constructing the Provider.
   if (
-    (36000n * BigInt(scope.inputMicrosPerMillion) +
+    (BigInt(TRIAL_MAX_INPUT_TOKENS) * BigInt(scope.inputMicrosPerMillion) +
       4096n * BigInt(scope.outputMicrosPerMillion) +
       999999n) /
       1000000n >
-    7000000n
+    BigInt(TRIAL_CAP_MICROS)
   )
     deny();
   return Object.freeze({
@@ -168,7 +171,12 @@ export function createPrepublishTrial({
           : name === 'novelight_ai_claim_dispatch'
             ? 'novelight_ai_claim_trial'
             : name,
-        args
+        // Reserve the entire approved trial cap even though the Router keeps
+        // its existing small-input guard. Unknown outcomes retain this full
+        // ledger reservation; no token-count endpoint is needed or called.
+        name === 'novelight_ai_reserve_usage'
+          ? { ...args, p_ceiling_micros: TRIAL_CAP_MICROS }
+          : args
       )
   };
   const connected = createOfflineConnectedReview(
@@ -217,7 +225,7 @@ export function createPrepublishTrial({
         selection,
         operationId: scope.operationId,
         expiresAt: scope.expiresAt,
-        capJPY: 7,
+        capJPY: TRIAL_CAP_MICROS / 1000000,
         fixtureOnly: true,
         fixtureText: TRIAL_TEXT,
         sourceHash: prepared.requestHash

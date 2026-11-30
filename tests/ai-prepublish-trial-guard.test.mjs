@@ -19,7 +19,7 @@ const scope = {
   staging: 'wmlzjgvxgoyrovdhbqbg',
   featureKey: 'prepublish-check',
   model: 'gpt-5.6-luna',
-  capMicros: 7000000,
+  capMicros: 250000000,
   maxOutputTokens: 16,
   expiresAt: new Date(now + 60000).toISOString()
 };
@@ -193,7 +193,7 @@ let dbRow = {
     request_hash: args.requestId,
     status: 'reserved',
     dispatch_claimed: true,
-    ceiling_micros: '7000000'
+    ceiling_micros: '250000000'
   },
   dbError = null;
 const queryLog = [];
@@ -256,7 +256,7 @@ for (const [key, value] of Object.entries({
   request_hash: '0'.repeat(64),
   status: 'settled',
   dispatch_claimed: false,
-  ceiling_micros: '7000001'
+  ceiling_micros: '250000001'
 })) {
   const original = dbRow[key];
   dbRow[key] = value;

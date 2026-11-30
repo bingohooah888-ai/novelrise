@@ -104,7 +104,7 @@ export function createBoundTrialProvider({
     s.model !== 'gpt-5.6-luna' ||
     !Number.isSafeInteger(s.capMicros) ||
     s.capMicros < 1 ||
-    s.capMicros > 7000000 ||
+    s.capMicros > 250000000 ||
     !Number.isSafeInteger(s.maxOutputTokens) ||
     s.maxOutputTokens < 16 ||
     s.maxOutputTokens > 4096 ||

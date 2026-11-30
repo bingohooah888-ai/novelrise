@@ -1868,13 +1868,13 @@
       });
       if (!response.ok) return;
       scope = await response.json();
-      if (!host.current() || scope.featureKey !== 'prepublish-check' || scope.fixtureOnly !== true || scope.capJPY !== 7 || !/^[a-f0-9]{64}$/.test(scope.sourceHash || '')) return;
+      if (!host.current() || scope.featureKey !== 'prepublish-check' || scope.fixtureOnly !== true || scope.capJPY !== 250 || !/^[a-f0-9]{64}$/.test(scope.sourceHash || '')) return;
     } catch { return; }
     const doc = root.ownerDocument;
     const section = doc.createElement('section');
     section.setAttribute('data-novelight-prepublish-trial', '');
     const notice = doc.createElement('p');
-    notice.textContent = '運営限定・架空入力の1回試験。作品本文は送信しません。上限7円。保存OFFでも標準監視保持は残ります。';
+    notice.textContent = '運営限定・架空入力の1回試験。作品本文は送信しません。上限250円。保存OFFでも標準監視保持は残ります。';
     const fixture = doc.createElement('pre');
     fixture.textContent = scope.fixtureText;
     const button = doc.createElement('button');
