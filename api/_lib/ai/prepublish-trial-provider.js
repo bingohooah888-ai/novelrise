@@ -1,0 +1,125 @@
+// Server-only, default-OFF one-shot binding to the existing durable claim.
+// No credential, prompt or response is persisted by this module.
+import { createHash } from 'node:crypto';
+export const operationHash = (actorId, operationId) =>
+  createHash('sha256')
+    .update(JSON.stringify({ actorId, operationId: operationId.toLowerCase() }))
+    .digest('hex');
+// Server-only read of the existing reservation, not a new ledger or grant.
+// The caller supplies the existing Staging service client. Errors fail closed.
+export function createExistingClaimVerifier({ serviceClient } = {}) {
+  if (
+    typeof serviceClient?.from !== 'function' ||
+    serviceClient.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
+  )
+    throw Error('AI_TRIAL_SCOPE_DENIED');
+  return async (s) => {
+    try {
+      const { data: r, error } = await serviceClient
+        .from('novelight_ai_usage_requests')
+        .select(
+          'id,actor_id,work_id,feature_key,request_hash,status,dispatch_claimed,ceiling_micros'
+        )
+        .eq('actor_id', s.actorId)
+        .eq('request_hash', s.requestHash)
+        .abortSignal(globalThis.AbortSignal.timeout(3000))
+        .maybeSingle();
+      const ceiling = Number(r?.ceiling_micros);
+      return (
+        !error &&
+        typeof r?.id === 'string' &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
+          r.id
+        ) &&
+        r.actor_id === s.actorId &&
+        r.request_hash === s.requestHash &&
+        Number(r.work_id) === s.workId &&
+        r.feature_key === s.featureKey &&
+        r.status === 'reserved' &&
+        r.dispatch_claimed === true &&
+        Number.isSafeInteger(ceiling) &&
+        ceiling > 0 &&
+        ceiling <= s.capMicros
+      );
+    } catch {
+      return false;
+    }
+  };
+}
+export function createBoundTrialProvider({
+  enabled = false,
+  executionApproved = false,
+  scope,
+  provider,
+  verifyClaim,
+  now = Date.now
+} = {}) {
+  const deny = () => {
+    throw Error('AI_TRIAL_SCOPE_DENIED');
+  };
+  if (!enabled || !executionApproved) throw Error('AI_DISABLED');
+  const s = globalThis.structuredClone(scope);
+  const at = now();
+  if (
+    !s ||
+    !['actorId', 'operationId'].every((k) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        s[k] || ''
+      )
+    ) ||
+    !/^[a-f0-9]{8}-[0-9a-f]{4}-4/i.test(s.operationId) ||
+    !/^[a-f0-9]{64}$/.test(s.promptHash || '') ||
+    !Number.isSafeInteger(s.workId) ||
+    s.workId < 1 ||
+    !/^[a-f0-9]{40}$/.test(s.sha || '') ||
+    s.sha !== s.runtimeSha ||
+    !/^novelrise-[a-z0-9-]+\.vercel\.app$/.test(s.previewHost || '') ||
+    s.staging !== 'wmlzjgvxgoyrovdhbqbg' ||
+    s.featureKey !== 'prepublish-check' ||
+    s.model !== 'gpt-5.6-luna' ||
+    !Number.isSafeInteger(s.capMicros) ||
+    s.capMicros < 1 ||
+    s.capMicros > 7000000 ||
+    !Number.isSafeInteger(s.maxOutputTokens) ||
+    s.maxOutputTokens < 16 ||
+    s.maxOutputTokens > 4096 ||
+    !Number.isFinite(Date.parse(s.expiresAt)) ||
+    Date.parse(s.expiresAt) <= at ||
+    Date.parse(s.expiresAt) - at > 3600000 ||
+    typeof provider?.generate !== 'function' ||
+    typeof verifyClaim !== 'function'
+  )
+    deny();
+  const requestHash = operationHash(s.actorId, s.operationId);
+  let consumed = false;
+  return Object.freeze({
+    async generate(args) {
+      if (consumed) throw Error('AI_TRIAL_ALREADY_CONSUMED');
+      if (
+        now() < at ||
+        now() >= Date.parse(s.expiresAt) ||
+        args.model !== s.model ||
+        args.requestId !== requestHash ||
+        args.terminalReceiptRequired !== true ||
+        args.maxOutputTokens !== s.maxOutputTokens ||
+        typeof args.system !== 'string' ||
+        typeof args.user !== 'string' ||
+        createHash('sha256')
+          .update(JSON.stringify([args.system, args.user]))
+          .digest('hex') !== s.promptHash ||
+        Buffer.byteLength(args.system + args.user, 'utf8') + 1024 > 36000
+      )
+        deny();
+      // No retry after an uncertain check or POST. A process restart still meets
+      // the same durable Router operation hash, so the DB rejects a second claim.
+      consumed = true;
+      if (
+        (await verifyClaim(Object.freeze({ ...s, requestHash }))) !== true ||
+        now() < at ||
+        now() >= Date.parse(s.expiresAt)
+      )
+        deny();
+      return provider.generate(args);
+    }
+  });
+}

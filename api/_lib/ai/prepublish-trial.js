@@ -1,0 +1,278 @@
+// One approved fictional-input trial, never general AI activation.
+import { createHash } from 'node:crypto';
+import { createOfflineConnectedReview } from './offline-connected-review.js';
+import {
+  prepareOfflineEvidencePrompt,
+  reviewOfflineEvidenceResponse
+} from './offline-evidence-review.js';
+import {
+  createBoundTrialProvider,
+  createExistingClaimVerifier
+} from './prepublish-trial-provider.js';
+import {
+  createSupabaseAiBudget,
+  createSupabaseAiAudit
+} from './supabase-store.js';
+import { createOpenAiTextProvider } from './providers.js';
+
+export const TRIAL_FEATURE = 'prepublish-check';
+export const TRIAL_TEXT =
+  '架空の村に、小さな灯台がありました。\n灯台の窓には青い花が飾られていました。\n翌朝、村人は青い花を見つけ、静かにほほえみました。';
+export const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
+const stopFlags = [
+  'NOVELIGHT_AI_ENABLED',
+  'NOVELIGHT_AI_REVIEW_ENABLED',
+  'NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED',
+  'NOVELIGHT_AI_020705_ONE_SHOT_ENABLED'
+];
+const deny = () => {
+  throw Error('AI_TRIAL_UNAVAILABLE');
+};
+const hash = (value) =>
+  createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+export function resolvePrepublishTrial(env, now = Date.now()) {
+  if (env.NOVELIGHT_AI_PREPUBLISH_TRIAL_APPROVED !== 'true') return null;
+  if (
+    env.VERCEL_ENV !== 'preview' ||
+    env.SUPABASE_URL !== STAGING ||
+    env.NOVELIGHT_STAGING_SUPABASE_URL !== STAGING ||
+    stopFlags.some((k) => env[k] !== 'false') ||
+    env.VERCEL_GIT_COMMIT_REF !== 'codex/ai-minimum-20261130'
+  )
+    deny();
+  let scope;
+  try {
+    scope = JSON.parse(env.NOVELIGHT_AI_PREPUBLISH_TRIAL_SCOPE);
+  } catch {
+    deny();
+  }
+  if (
+    scope?.sha !== env.VERCEL_GIT_COMMIT_SHA ||
+    !/^[a-f0-9]{40}$/.test(scope?.sha || '') ||
+    scope?.workId !== 5991 ||
+    scope?.episodeId !== 8151 ||
+    scope?.model !== 'gpt-5.6-luna' ||
+    scope?.capMicros !== 7000000 ||
+    scope?.maxOutputTokens !== 4096 ||
+    scope?.providerPrerequisitesVerified !== true ||
+    !Number.isSafeInteger(scope?.inputMicrosPerMillion) ||
+    scope.inputMicrosPerMillion < 110000000 ||
+    !Number.isSafeInteger(scope?.outputMicrosPerMillion) ||
+    scope.outputMicrosPerMillion < 528000000 ||
+    Date.parse(scope.expiresAt) <= now ||
+    Date.parse(scope.expiresAt) - now > 3600000 ||
+    !Number.isFinite(Date.parse(scope.expiresAt)) ||
+    !/^proj_[A-Za-z0-9]+$/.test(scope.providerProjectId || '')
+  )
+    deny();
+  // Maximum quote is checked before even constructing the Provider.
+  if (
+    (36000n * BigInt(scope.inputMicrosPerMillion) +
+      4096n * BigInt(scope.outputMicrosPerMillion) +
+      999999n) /
+      1000000n >
+    7000000n
+  )
+    deny();
+  return Object.freeze({
+    ...scope,
+    previewHost: env.VERCEL_URL,
+    runtimeSha: env.VERCEL_GIT_COMMIT_SHA,
+    staging: 'wmlzjgvxgoyrovdhbqbg',
+    featureKey: TRIAL_FEATURE
+  });
+}
+
+export function createPrepublishTrial({
+  scope,
+  ownerReader,
+  verifyActor,
+  serviceClient,
+  provider,
+  now = Date.now
+}) {
+  const selection = {
+    novelId: String(scope.workId),
+    episodeIds: [String(scope.episodeId)]
+  };
+  async function authorize(token) {
+    if (now() >= Date.parse(scope.expiresAt)) deny();
+    const actor = await verifyActor(token);
+    if (actor !== scope.actorId) deny();
+    const catalog = await ownerReader.catalog(
+      TRIAL_FEATURE,
+      { novelId: selection.novelId },
+      token
+    );
+    if (
+      !catalog?.episodes?.some(
+        (e) =>
+          e.id === selection.episodeIds[0] && e.novelId === selection.novelId
+      )
+    )
+      deny();
+    return actor;
+  }
+  // Real ownership/session checks precede a clearly labelled fixture. Existing
+  // manuscript bodies are neither queried nor substituted with mock DB rows.
+  const input = {
+    principal: { id: scope.actorId },
+    novel: { id: scope.workId, user_id: scope.actorId },
+    episodes: [
+      {
+        id: scope.episodeId,
+        novel_id: scope.workId,
+        order_index: 1,
+        status: 'draft',
+        title: '架空入力限定試験',
+        content: TRIAL_TEXT
+      }
+    ],
+    episodeIds: [String(scope.episodeId)],
+    now: new Date(0)
+  };
+  const prepared = prepareOfflineEvidencePrompt(TRIAL_FEATURE, input);
+  const reader = {
+    async prepare(feature, chosen, token) {
+      if (
+        feature !== TRIAL_FEATURE ||
+        JSON.stringify(chosen) !== JSON.stringify(selection)
+      )
+        deny();
+      await authorize(token);
+      return globalThis.structuredClone(prepared);
+    },
+    async review(feature, chosen, token, response) {
+      await this.prepare(feature, chosen, token);
+      return reviewOfflineEvidenceResponse(feature, input, response);
+    }
+  };
+  const guarded = createBoundTrialProvider({
+    enabled: true,
+    executionApproved: true,
+    scope: {
+      ...scope,
+      promptHash: hash([prepared.prompt.system, prepared.prompt.user])
+    },
+    provider,
+    verifyClaim: createExistingClaimVerifier({ serviceClient }),
+    now
+  });
+  const trialClient = {
+    from: serviceClient.from.bind(serviceClient),
+    rpc: (name, args) =>
+      serviceClient.rpc(
+        name === 'novelight_ai_reserve_usage'
+          ? 'novelight_ai_reserve_trial'
+          : name === 'novelight_ai_claim_dispatch'
+            ? 'novelight_ai_claim_trial'
+            : name,
+        args
+      )
+  };
+  const connected = createOfflineConnectedReview(
+    { owner: reader },
+    {
+      enabled: true,
+      externalProcessingApproved: true,
+      resolveScope: async (request, auth) => {
+        if (
+          JSON.stringify(request) !==
+          JSON.stringify({ featureKey: TRIAL_FEATURE, selection })
+        )
+          deny();
+        await authorize(auth.token);
+        return {
+          principal: { id: scope.actorId },
+          workId: scope.workId,
+          revision: prepared.requestHash
+        };
+      },
+      budget: createSupabaseAiBudget({ serviceClient: trialClient }),
+      audit: createSupabaseAiAudit({ serviceClient }),
+      providers: { openai: guarded },
+      routes: {
+        [TRIAL_FEATURE]: [
+          {
+            provider: 'openai',
+            model: scope.model,
+            inputMicrosPerMillion: scope.inputMicrosPerMillion,
+            outputMicrosPerMillion: scope.outputMicrosPerMillion,
+            maxOutputTokens: scope.maxOutputTokens,
+            timeoutMs: 20000,
+            priceValidUntil: scope.expiresAt
+          }
+        ]
+      },
+      now
+    }
+  );
+  return Object.freeze({
+    selection,
+    async inspect(token) {
+      await authorize(token);
+      return {
+        featureKey: TRIAL_FEATURE,
+        selection,
+        operationId: scope.operationId,
+        expiresAt: scope.expiresAt,
+        capJPY: 7,
+        fixtureOnly: true,
+        fixtureText: TRIAL_TEXT,
+        sourceHash: prepared.requestHash
+      };
+    },
+    async execute(token, operationId, chosen, isCurrent, signal) {
+      if (
+        operationId !== scope.operationId ||
+        JSON.stringify(chosen) !== JSON.stringify(selection)
+      )
+        deny();
+      return connected.execute(
+        { featureKey: TRIAL_FEATURE, selection },
+        { token },
+        { operationId, isCurrent, signal }
+      );
+    }
+  });
+}
+
+// Project header pins the existing approved billing scope. This wrapper cannot
+// create a second POST; the existing Provider sends store:false/tools:none.
+export function createTrialOpenAiProvider({
+  apiKey,
+  projectId,
+  fetchImpl = globalThis.fetch,
+  onReceipt = () => {}
+}) {
+  return createOpenAiTextProvider({
+    apiKey,
+    fetchImpl: async (url, options) => {
+      const response = await fetchImpl(url, {
+        ...options,
+        headers: { ...options.headers, 'OpenAI-Project': projectId }
+      });
+      await onReceipt({
+        outcome: 'headers_received',
+        httpStatus: response.status,
+        requestId: response.headers.get('x-request-id')
+      });
+      if (!response.ok) return response;
+      const body = await response.json();
+      if (body.service_tier !== 'default')
+        throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
+      await onReceipt({
+        outcome: 'terminal_receipt',
+        httpStatus: response.status,
+        responseId: body.id,
+        requestId: response.headers.get('x-request-id'),
+        model: body.model,
+        serviceTier: body.service_tier,
+        status: body.status,
+        usage: body.usage
+      });
+      return { ok: true, json: async () => body };
+    }
+  });
+}

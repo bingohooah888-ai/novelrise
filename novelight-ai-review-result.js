@@ -1852,6 +1852,71 @@
     return catalog;
   }
 
+  async function mountPrepublishTrial(root, client, host) {
+    // Discovery is read-only and default 404. Never auto-start a paid request.
+    let scope;
+    const headers = async () => {
+      await verifyStagingInputActor(root, client, host, null);
+      const current = await client.auth.getSession();
+      if (current?.error || !host.matchesSession(current?.data?.session)) throw new Error('unavailable');
+      return { 'X-Novelight-Prepublish-Trial': '1', Authorization: 'Bearer ' + current.data.session.access_token };
+    };
+    try {
+      const response = await root.ownerDocument.defaultView.fetch('/api/ai-prepublish-trial', {
+        method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: await headers(),
+        signal: root.ownerDocument.defaultView.AbortSignal.timeout(8000)
+      });
+      if (!response.ok) return;
+      scope = await response.json();
+      if (!host.current() || scope.featureKey !== 'prepublish-check' || scope.fixtureOnly !== true || scope.capJPY !== 7 || !/^[a-f0-9]{64}$/.test(scope.sourceHash || '')) return;
+    } catch { return; }
+    const doc = root.ownerDocument;
+    const section = doc.createElement('section');
+    section.setAttribute('data-novelight-prepublish-trial', '');
+    const notice = doc.createElement('p');
+    notice.textContent = '運営限定・架空入力の1回試験。作品本文は送信しません。上限7円。保存OFFでも標準監視保持は残ります。';
+    const fixture = doc.createElement('pre');
+    fixture.textContent = scope.fixtureText;
+    const button = doc.createElement('button');
+    button.type = 'button'; button.textContent = '架空入力で公開前チェックを1回実行';
+    styleControl(button);
+    const result = doc.createElement('div');
+    result.setAttribute('data-novelight-trial-result', '');
+    let consumed = false;
+    let controller = null;
+    const selected = () => {
+      const form = root.querySelector('[data-novelight-ai-form="prepublish-check"]');
+      const work = form?.querySelector('[data-ai-field="novelId"]');
+      const episodes = form?.querySelector('[data-ai-field="episodeIds"]');
+      return work?.value === scope.selection.novelId && Array.from(episodes?.selectedOptions || []).map(o => o.value).join(',') === scope.selection.episodeIds.join(',');
+    };
+    const changed = () => { clearResult(result); controller?.abort(); button.disabled = consumed || !selected() || !host.current(); };
+    root.addEventListener('change', changed);
+    root.addEventListener('input', changed);
+    host.cleanups.push(() => { controller?.abort(); clearResult(result); fixture.textContent = ''; button.disabled = true; root.removeEventListener('change', changed); root.removeEventListener('input', changed); scope = null; });
+    button.addEventListener('click', async () => {
+      if (consumed || !host.current() || !selected()) return;
+      consumed = true; button.disabled = true;
+      controller = new root.ownerDocument.defaultView.AbortController();
+      const operation = scope.operationId;
+      try {
+        const response = await root.ownerDocument.defaultView.fetch('/api/ai-prepublish-trial', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          signal: root.ownerDocument.defaultView.AbortSignal.any([controller.signal, root.ownerDocument.defaultView.AbortSignal.timeout(30000)]),
+          headers: { ...await headers(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ operationId: operation, selection: scope.selection })
+        });
+        if (!response.ok) throw new Error('unavailable');
+        const envelope = await response.json();
+        await headers();
+        if (!host.current() || controller.signal.aborted || !selected() || envelope.featureKey !== 'prepublish-check' || envelope.trial?.fixtureOnly !== true || envelope.trial.operationId !== operation) throw new Error('unavailable');
+        if (!render(result, envelope)) throw new Error('unavailable');
+      } catch { clearResult(result); }
+    });
+    section.appendChild(notice); section.appendChild(fixture); section.appendChild(button); section.appendChild(result);
+    root.appendChild(section); changed();
+  }
+
   async function mountStagingAuthorPage({ document, client, page, authorReadOnly }) {
     const root = stagingInputHost(document, client, page);
     if (!root || !stagingAuthorPages.has(page)) return false;
@@ -1921,6 +1986,7 @@
             if (!form) throw new Error('unavailable');
             host.forms.push(form);
           }
+          if (page === 'episode-edit.html') await mountPrepublishTrial(root, client, host);
         } catch {
           host.dispose();
         }
