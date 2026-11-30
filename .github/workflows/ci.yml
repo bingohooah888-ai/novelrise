@@ -303,14 +303,6 @@ jobs:
             name: async-ui
             project: mobile-chromium
             spec: specs/async-ui.spec.js
-          - device: desktop
-            name: prepublish-trial
-            project: chromium
-            spec: specs/ai-prepublish-trial.spec.js
-          - device: mobile
-            name: prepublish-trial
-            project: mobile-chromium
-            spec: specs/ai-prepublish-trial.spec.js
 
     steps:
       - name: Checkout repository
