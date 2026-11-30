@@ -93,6 +93,8 @@ export function createPrepublishTrial({
   verifyActor,
   serviceClient,
   provider,
+  settleUsage = null,
+  onStage = () => {},
   now = Date.now
 }) {
   const selection = {
@@ -165,19 +167,21 @@ export function createPrepublishTrial({
   const trialClient = {
     from: serviceClient.from.bind(serviceClient),
     rpc: (name, args) =>
-      serviceClient.rpc(
-        name === 'novelight_ai_reserve_usage'
-          ? 'novelight_ai_reserve_trial'
-          : name === 'novelight_ai_claim_dispatch'
-            ? 'novelight_ai_claim_trial'
-            : name,
-        // Reserve the entire approved trial cap even though the Router keeps
-        // its existing small-input guard. Unknown outcomes retain this full
-        // ledger reservation; no token-count endpoint is needed or called.
-        name === 'novelight_ai_reserve_usage'
-          ? { ...args, p_ceiling_micros: TRIAL_CAP_MICROS }
-          : args
-      )
+      name === 'novelight_ai_settle_usage' && settleUsage
+        ? settleUsage(args)
+        : serviceClient.rpc(
+            name === 'novelight_ai_reserve_usage'
+              ? 'novelight_ai_reserve_trial'
+              : name === 'novelight_ai_claim_dispatch'
+                ? 'novelight_ai_claim_trial'
+                : name,
+            // Reserve the entire approved trial cap even though the Router keeps
+            // its existing small-input guard. Unknown outcomes retain this full
+            // ledger reservation; no token-count endpoint is needed or called.
+            name === 'novelight_ai_reserve_usage'
+              ? { ...args, p_ceiling_micros: TRIAL_CAP_MICROS }
+              : args
+          )
   };
   const connected = createOfflineConnectedReview(
     { owner: reader },
@@ -213,7 +217,8 @@ export function createPrepublishTrial({
           }
         ]
       },
-      now
+      now,
+      onStage
     }
   );
   return Object.freeze({
@@ -254,33 +259,154 @@ export function createTrialOpenAiProvider({
   fetchImpl = globalThis.fetch,
   onReceipt = () => {}
 }) {
-  return createOpenAiTextProvider({
-    apiKey,
-    fetchImpl: async (url, options) => {
-      const response = await fetchImpl(url, {
-        ...options,
-        headers: { ...options.headers, 'OpenAI-Project': projectId }
-      });
-      await onReceipt({
-        outcome: 'headers_received',
-        httpStatus: response.status,
-        requestId: response.headers.get('x-request-id')
-      });
-      if (!response.ok) return response;
-      const body = await response.json();
-      if (body.service_tier !== 'default')
-        throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
-      await onReceipt({
-        outcome: 'terminal_receipt',
-        httpStatus: response.status,
-        responseId: body.id,
-        requestId: response.headers.get('x-request-id'),
-        model: body.model,
-        serviceTier: body.service_tier,
-        status: body.status,
-        usage: body.usage
-      });
-      return { ok: true, json: async () => body };
+  return {
+    generate: (args) =>
+      createOpenAiTextProvider({
+        apiKey,
+        fetchImpl: async (url, options) => {
+          const response = await fetchImpl(url, {
+            ...options,
+            signal: args.signal
+              ? globalThis.AbortSignal.any([options.signal, args.signal])
+              : options.signal,
+            headers: { ...options.headers, 'OpenAI-Project': projectId }
+          });
+          await onReceipt({
+            outcome: 'headers_received',
+            httpStatus: response.status,
+            requestId: response.headers.get('x-request-id')
+          });
+          if (!response.ok) return response;
+          const body = await response.json();
+          if (body.service_tier !== 'default')
+            throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
+          await onReceipt({
+            outcome: 'terminal_receipt',
+            httpStatus: response.status,
+            responseId: body.id,
+            requestId: response.headers.get('x-request-id'),
+            model: body.model,
+            serviceTier: body.service_tier,
+            status: body.status,
+            usage: body.usage
+          });
+          return { ok: true, json: async () => body };
+        }
+      }).generate(args)
+  };
+}
+
+// Metadata-only completion after a known terminal receipt. It never dispatches
+// or refunds an unknown outcome. The host uses a separately bounded DB client
+// so a client disconnect/interactive deadline cannot cancel financial cleanup.
+export function createTrialReceiptRecorder({
+  scope,
+  serviceClient,
+  onStage = () => {}
+}) {
+  let receipt = null;
+  let known = null;
+  let settlement = null;
+  function settle(args) {
+    if (
+      !known ||
+      args.p_reservation_id !== known.id ||
+      args.p_charged_micros !== known.charge
+    ) {
+      throw Error('AI_INVALID_SETTLEMENT');
     }
-  });
+    // Cache rejection too: no automatic retry on an uncertain RPC result.
+    settlement ??= Promise.resolve().then(async () => {
+      onStage('settlement');
+      const r = await serviceClient.rpc('novelight_ai_settle_usage', args);
+      if (r.error || r.data !== true) throw Error('AI_SETTLEMENT_UNAVAILABLE');
+      return r;
+    });
+    return settlement;
+  }
+  return {
+    get receipt() {
+      return receipt;
+    },
+    settle,
+    async record(raw) {
+      onStage('receipt');
+      const terminal = raw.outcome === 'terminal_receipt';
+      const usage = raw.usage;
+      const input = usage?.input_tokens;
+      const output = usage?.output_tokens;
+      const cached = usage?.input_tokens_details?.cached_tokens ?? 0;
+      const written = usage?.input_tokens_details?.cache_write_tokens ?? null;
+      if (
+        terminal &&
+        (!/^resp_[A-Za-z0-9_-]{1,150}$/.test(raw.responseId || '') ||
+          raw.model !== scope.model ||
+          raw.status !== 'completed' ||
+          raw.serviceTier !== 'default' ||
+          !Number.isSafeInteger(input) ||
+          input < 0 ||
+          input > TRIAL_MAX_INPUT_TOKENS ||
+          !Number.isSafeInteger(output) ||
+          output < 0 ||
+          output > scope.maxOutputTokens ||
+          !Number.isSafeInteger(cached) ||
+          cached < 0 ||
+          cached > input ||
+          (written !== null &&
+            (!Number.isSafeInteger(written) || written < 0 || written > input)))
+      )
+        throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
+      const requestId = /^req_[A-Za-z0-9_-]{1,150}$/.test(raw.requestId || '')
+        ? raw.requestId
+        : null;
+      receipt = terminal
+        ? {
+            outcome: 'terminal_receipt',
+            responseId: raw.responseId,
+            requestId,
+            model: raw.model,
+            serviceTier: raw.serviceTier,
+            inputTokens: input,
+            outputTokens: output,
+            cachedInputTokens: cached,
+            cacheWriteTokens: written
+          }
+        : {
+            outcome: 'headers_received',
+            requestId,
+            httpStatus: Number.isInteger(raw.httpStatus) ? raw.httpStatus : null
+          };
+      const saved = await serviceClient
+        .from('novelight_ai_usage_requests')
+        .update({ trial_receipt: receipt })
+        .eq('actor_id', scope.actorId)
+        .eq(
+          'request_hash',
+          hash({
+            actorId: scope.actorId,
+            operationId: scope.operationId.toLowerCase()
+          })
+        )
+        .eq('dispatch_claimed', true)
+        .eq('status', 'reserved')
+        .select('id')
+        .maybeSingle();
+      if (saved.error || !saved.data) throw Error('AI_RECEIPT_UNAVAILABLE');
+      if (!terminal) return;
+      const charge = Number(
+        (BigInt(input) * BigInt(scope.inputMicrosPerMillion) +
+          BigInt(output) * BigInt(scope.outputMicrosPerMillion) +
+          999999n) /
+          1000000n
+      );
+      if (
+        !Number.isSafeInteger(charge) ||
+        charge < 0 ||
+        charge > scope.capMicros
+      )
+        throw Error('AI_INVALID_SETTLEMENT');
+      known = { id: saved.data.id, charge };
+      await settle({ p_reservation_id: known.id, p_charged_micros: charge });
+    }
+  };
 }

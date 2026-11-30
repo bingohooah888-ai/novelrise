@@ -144,7 +144,19 @@ export function createBoundTrialProvider({
         now() >= Date.parse(s.expiresAt)
       )
         deny();
-      return provider.generate(args);
+      // Claim/STOP reads consume the Router's remaining time too. A late check
+      // must not start a POST after the deadline or a client disconnect.
+      if (args.signal?.aborted) deny();
+      const remaining =
+        args.dispatchDeadlineMs === undefined
+          ? args.timeoutMs
+          : Math.min(args.timeoutMs, args.dispatchDeadlineMs - now());
+      if (
+        args.dispatchDeadlineMs !== undefined &&
+        (!Number.isSafeInteger(remaining) || remaining < 1)
+      )
+        deny();
+      return provider.generate({ ...args, timeoutMs: remaining });
     }
   });
 }

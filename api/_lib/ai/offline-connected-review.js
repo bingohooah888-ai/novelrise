@@ -144,6 +144,7 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
         throw new Error('AI_DISABLED');
       }
       let prepared;
+      const stage = (name) => execution.onStage?.(name);
       const deadline = Date.now() + 30000;
       const bounded = async (action) => {
         if (Date.now() >= deadline || signal?.aborted || isCurrent() !== true)
@@ -164,6 +165,7 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
         }
       };
       try {
+        stage('authorization');
         const pinned = globalThis.structuredClone(request);
         auth = { ...auth };
         const scope = await bounded(() => execution.resolveScope(pinned, auth));
@@ -195,6 +197,7 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
           audit: execution.audit,
           providers: execution.providers,
           routes: execution.routes,
+          onStage: execution.onStage,
           ...(execution.now ? { now: execution.now } : {})
         });
         const response = await bounded(() =>
@@ -208,7 +211,9 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
             signal
           })
         );
+        stage('authorization');
         if (signal?.aborted || !(await authorize())) invalid();
+        stage('validator');
         const result = await bounded(() =>
           connected.review(pinned, auth, {
             requestHash: prepared.requestHash,
@@ -217,7 +222,8 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
         );
         if (signal?.aborted || isCurrent() !== true) invalid();
         return result;
-      } catch {
+      } catch (error) {
+        execution.onStage?.(null, error);
         invalid();
       } finally {
         prepared = null;

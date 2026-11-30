@@ -48,7 +48,8 @@ export function createAiRouter({
   cache = null,
   enabled = false,
   prelimited = false,
-  now = Date.now
+  now = Date.now,
+  onStage = () => {}
 }) {
   if (
     typeof authorize !== 'function' ||
@@ -177,11 +178,13 @@ export function createAiRouter({
         if (cancel) signal?.removeEventListener('abort', cancel);
       }
     };
+    onStage('authorization');
     if (
       (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
       true
     )
       throw new AiRouterError('AI_ACCESS_DENIED');
+    onStage('reservation');
     const reservation = await bounded(() =>
       budget.reserve({
         actorId: principal.id,
@@ -194,11 +197,13 @@ export function createAiRouter({
     if (!reservation?.id) throw new AiRouterError('AI_BUDGET_DENIED');
     let chargedMicros = 0;
     try {
+      onStage('authorization');
       if (
         (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
         true
       )
         throw new AiRouterError('AI_ACCESS_DENIED');
+      onStage('claim');
       if (
         now() >= expires ||
         (await bounded(() =>
@@ -214,6 +219,7 @@ export function createAiRouter({
         throw new AiRouterError('AI_DISPATCH_DENIED');
       }
       chargedMicros = ceilingMicros;
+      onStage('provider');
       const result = await bounded(() => {
         if (now() < started || now() >= expires || signal?.aborted)
           throw new AiRouterError('AI_DISPATCH_DENIED');
@@ -222,11 +228,16 @@ export function createAiRouter({
           system,
           user,
           maxOutputTokens: route.maxOutputTokens,
-          timeoutMs: route.timeoutMs,
+          // Authentication/claim already used part of the same deadline.
+          // Never grant the Provider a fresh full timeout after that work.
+          timeoutMs: Math.max(1, deadline - now()),
+          dispatchDeadlineMs: deadline,
+          signal,
           terminalReceiptRequired: true,
           requestId: requestHash
         });
       });
+      onStage('provider_validation');
       const input = result?.usage?.inputTokens;
       const output = result?.usage?.outputTokens;
       if (
@@ -244,14 +255,17 @@ export function createAiRouter({
         throw new AiRouterError('AI_PROVIDER_OUTCOME_UNCONFIRMED');
       }
       chargedMicros = price(input, output);
+      onStage('settlement');
       await bounded(() =>
         budget.settle({ reservationId: reservation.id, chargedMicros })
       );
+      onStage('authorization');
       if (
         (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
         true
       )
         throw new AiRouterError('AI_ACCESS_DENIED');
+      onStage('audit');
       await bounded(() =>
         audit.record({
           featureKey: feature.key,
@@ -274,6 +288,7 @@ export function createAiRouter({
         cached: false
       };
     } catch (error) {
+      onStage(null, error);
       // Deliberately no settlement/refund on an ambiguous outcome. The full
       // reservation and consumed claim survive disconnects and process death.
       // In-flight work may continue at the provider; never start a fallback.

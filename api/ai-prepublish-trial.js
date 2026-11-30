@@ -9,16 +9,62 @@ import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-sessi
 import {
   createPrepublishTrial,
   createTrialOpenAiProvider,
+  createTrialReceiptRecorder,
   resolvePrepublishTrial,
   STAGING
 } from './_lib/ai/prepublish-trial.js';
-import { operationHash } from './_lib/ai/prepublish-trial-provider.js';
+
+const STAGES = new Set([
+  'configuration',
+  'authorization',
+  'reservation',
+  'claim',
+  'provider',
+  'provider_validation',
+  'receipt',
+  'settlement',
+  'audit',
+  'validator',
+  'response'
+]);
+const CODES = new Set([
+  'AI_ACCESS_DENIED',
+  'AI_EXECUTION_INTERRUPTED',
+  'AI_TRIAL_SCOPE_DENIED',
+  'AI_BUDGET_DENIED',
+  'AI_DISPATCH_DENIED',
+  'AI_PROVIDER_OUTCOME_UNCONFIRMED',
+  'AI_RECEIPT_UNAVAILABLE',
+  'AI_SETTLEMENT_UNAVAILABLE',
+  'AI_INVALID_SETTLEMENT',
+  'AI_STORAGE_UNAVAILABLE',
+  'AI_NETWORK_UNAVAILABLE',
+  'AI_PROVIDER_INVALID_RESPONSE',
+  'AI_EMPTY_RESPONSE',
+  'AI_PROVIDER_REJECTED',
+  'AI_PROVIDER_TEMPORARY_FAILURE'
+]);
+
+// Exported for regression tests. No arbitrary message/stack/body reaches logs.
+export function trialFailureDiagnostic(stage, error, elapsedMs) {
+  const code = error?.code ?? error?.message;
+  return {
+    event: 'novelight_prepublish_trial_failed',
+    stage: STAGES.has(stage) ? stage : 'configuration',
+    code: CODES.has(code) ? code : 'AI_TRIAL_UNAVAILABLE',
+    elapsedMs:
+      Number.isSafeInteger(elapsedMs) && elapsedMs >= 0
+        ? Math.min(elapsedMs, 3600000)
+        : null
+  };
+}
 
 export function createPrepublishTrialHandler({
   env = process.env,
   createClientImpl = createClient,
   fetchImpl = globalThis.fetch,
-  now = Date.now
+  now = Date.now,
+  logDiagnostic = (event) => console.error(JSON.stringify(event))
 } = {}) {
   return async (req, res) => {
     applyAdminSecurityHeaders(res);
@@ -75,7 +121,16 @@ export function createPrepublishTrialHandler({
           })
       }
     };
-    let receipt = null;
+    let stage = 'configuration';
+    let failure = null;
+    let pendingReceipt = null;
+    const started = now();
+    const onStage = (name, error) => {
+      if (STAGES.has(name)) stage = name;
+      // Keep the first precise failure when outer layers intentionally mask it.
+      if (error && !failure)
+        failure = trialFailureDiagnostic(stage, error, now() - started);
+    };
     try {
       const author = createClientImpl(STAGING, env.SUPABASE_PUBLISHABLE_KEY, {
         ...options,
@@ -89,6 +144,21 @@ export function createPrepublishTrialHandler({
         env.SUPABASE_SECRET_KEY,
         options
       );
+      const financial = createClientImpl(STAGING, env.SUPABASE_SECRET_KEY, {
+        ...options,
+        global: {
+          fetch: (url, args) =>
+            fetchImpl(url, {
+              ...args,
+              signal: globalThis.AbortSignal.timeout(3000)
+            })
+        }
+      });
+      const recorder = createTrialReceiptRecorder({
+        scope,
+        serviceClient: financial,
+        onStage
+      });
       const checkSession = createOfflineOwnerSessionCheck({
         nowEpochSeconds: () => Math.floor(now() / 1000),
         verifySignedClaims: async (bearer) => {
@@ -124,47 +194,12 @@ export function createPrepublishTrialHandler({
         apiKey: env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY,
         projectId: scope.providerProjectId,
         fetchImpl,
-        onReceipt: async (raw) => {
-          const usage = raw.usage;
-          receipt = {
-            outcome: 'headers_received',
-            httpStatus: Number.isInteger(raw.httpStatus)
-              ? raw.httpStatus
-              : null,
-            requestId: String(raw.requestId || '').slice(0, 200)
-          };
-          if (raw.outcome === 'terminal_receipt') {
-            if (
-              !/^resp_[A-Za-z0-9_-]{1,150}$/.test(raw.responseId || '') ||
-              raw.model !== scope.model ||
-              raw.status !== 'completed' ||
-              !Number.isSafeInteger(usage?.input_tokens) ||
-              !Number.isSafeInteger(usage?.output_tokens)
-            )
-              throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
-            receipt = {
-              outcome: 'terminal_receipt',
-              responseId: raw.responseId,
-              requestId: String(raw.requestId || '').slice(0, 200),
-              model: raw.model,
-              serviceTier: raw.serviceTier,
-              inputTokens: usage.input_tokens,
-              outputTokens: usage.output_tokens,
-              cachedInputTokens: usage.input_tokens_details?.cached_tokens ?? 0,
-              cacheWriteTokens:
-                usage.input_tokens_details?.cache_write_tokens ?? null
-            };
-          }
-          const saved = await service
-            .from('novelight_ai_usage_requests')
-            .update({ trial_receipt: receipt })
-            .eq('actor_id', scope.actorId)
-            .eq('request_hash', operationHash(scope.actorId, scope.operationId))
-            .eq('dispatch_claimed', true)
-            .eq('status', 'reserved')
-            .select('id')
-            .maybeSingle();
-          if (saved.error || !saved.data) throw Error('AI_RECEIPT_UNAVAILABLE');
+        onReceipt: (raw) => {
+          pendingReceipt = recorder.record(raw).catch((error) => {
+            onStage(null, error);
+            throw error;
+          });
+          return pendingReceipt;
         }
       });
       const trial = createPrepublishTrial({
@@ -173,8 +208,11 @@ export function createPrepublishTrialHandler({
         verifyActor,
         serviceClient: service,
         provider,
+        settleUsage: recorder.settle,
+        onStage,
         now
       });
+      onStage('authorization');
       if (req.method === 'GET')
         return res.status(200).json(await trial.inspect(token));
       if (
@@ -199,12 +237,44 @@ export function createPrepublishTrialHandler({
         () => !controller.signal.aborted,
         controller.signal
       );
+      onStage('response');
       return res.status(200).json({
         ...result,
-        trial: { fixtureOnly: true, operationId: scope.operationId, receipt }
+        trial: {
+          fixtureOnly: true,
+          operationId: scope.operationId,
+          receipt: recorder.receipt
+        }
       });
-    } catch {
-      return fail(403, 'AI_TRIAL_UNAVAILABLE');
+    } catch (error) {
+      // A receipt already being recorded must finish before the response lets
+      // the worker freeze. Only metadata DB work is awaited; never generation.
+      // Each DB request has its own 3s bound; the total cleanup wait is bounded.
+      if (pendingReceipt) {
+        let timer;
+        try {
+          await Promise.race([
+            pendingReceipt,
+            new Promise((_, reject) => {
+              timer = globalThis.setTimeout(
+                () => reject(Error('AI_RECEIPT_UNAVAILABLE')),
+                6500
+              );
+            })
+          ]);
+        } catch (receiptError) {
+          onStage(null, receiptError);
+        } finally {
+          globalThis.clearTimeout(timer);
+        }
+      }
+      const event =
+        failure || trialFailureDiagnostic(stage, error, now() - started);
+      logDiagnostic(event);
+      return fail(
+        event.stage === 'authorization' ? 403 : 503,
+        'AI_TRIAL_UNAVAILABLE'
+      );
     }
   };
 }
