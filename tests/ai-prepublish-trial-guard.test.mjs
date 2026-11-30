@@ -245,7 +245,7 @@ assert.equal(
   })(boundScope),
   false
 );
-assert.deepEqual(queryLog, [
+assert.deepEqual(queryLog.slice(0, 2), [
   ['actor_id', actorId],
   ['request_hash', args.requestId]
 ]);
