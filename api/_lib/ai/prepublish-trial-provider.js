@@ -10,6 +10,7 @@ export const operationHash = (actorId, operationId) =>
 export function createExistingClaimVerifier({ serviceClient } = {}) {
   if (
     typeof serviceClient?.from !== 'function' ||
+    typeof serviceClient?.rpc !== 'function' ||
     serviceClient.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
   )
     throw Error('AI_TRIAL_SCOPE_DENIED');
@@ -25,7 +26,7 @@ export function createExistingClaimVerifier({ serviceClient } = {}) {
         .abortSignal(globalThis.AbortSignal.timeout(3000))
         .maybeSingle();
       const ceiling = Number(r?.ceiling_micros);
-      return (
+      const matches =
         !error &&
         typeof r?.id === 'string' &&
         /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
@@ -39,8 +40,32 @@ export function createExistingClaimVerifier({ serviceClient } = {}) {
         r.dispatch_claimed === true &&
         Number.isSafeInteger(ceiling) &&
         ceiling > 0 &&
-        ceiling <= s.capMicros
-      );
+        ceiling <= s.capMicros;
+      if (!matches) return false;
+      let timer;
+      try {
+        // Recheck the dedicated STOP/expiry after reading the consumed claim.
+        // An in-flight Provider call cannot be recalled; no new call starts
+        // after a STOP observed at this authorization boundary.
+        const allowed = await Promise.race([
+          serviceClient.rpc('novelight_ai_trial_allowed', {
+            p_actor_id: s.actorId,
+            p_feature_key: s.featureKey,
+            p_work_id: s.workId,
+            p_request_hash: s.requestHash,
+            p_ceiling_micros: ceiling
+          }),
+          new Promise((_, reject) => {
+            timer = globalThis.setTimeout(
+              () => reject(Error('AI_TRIAL_SCOPE_DENIED')),
+              3000
+            );
+          })
+        ]);
+        return !allowed?.error && allowed?.data === true;
+      } finally {
+        globalThis.clearTimeout(timer);
+      }
     } catch {
       return false;
     }

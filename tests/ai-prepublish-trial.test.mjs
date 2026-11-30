@@ -102,6 +102,7 @@ test('formal handoff uses fixed nonsecret fixture, real owner capability, durabl
       return q;
     },
     rpc: async (name, p) => {
+      if (name === 'novelight_ai_trial_allowed') return { data: true };
       if (name === 'novelight_ai_reserve_trial') {
         if (row) return { data: null };
         row = {

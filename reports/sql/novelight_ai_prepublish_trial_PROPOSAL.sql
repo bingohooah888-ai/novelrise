@@ -26,7 +26,9 @@ begin
  and (s->>'cap_micros')::bigint between p_ceiling_micros and 7000000
  and (s->>'issued_at')::timestamptz<=clock_timestamp() and (s->>'expires_at')::timestamptz>clock_timestamp()
  and (s->>'expires_at')::timestamptz-(s->>'issued_at')::timestamptz between interval '1 second' and interval '1 hour'
- and exists(select 1 from public.novels n join public.episodes e on e.novel_id=n.id where n.id=p_work_id and n.user_id=p_actor_id and e.id=8151 and e.user_id=p_actor_id)
+ -- Ownership/session are verified by the existing JWT/RLS Reader at the host.
+ -- This service-only budget boundary consumes an exact pre-approved identity;
+ -- it must not acquire business-table RLS bypass or extra grants.
  and (select count(*)=1 and bool_and(not enabled and user_day_cap_micros=0 and user_month_cap_micros=0 and global_day_cap_micros=0 and global_month_cap_micros=0) from public.novelight_ai_runtime_settings),false);
 exception when others then return false;
 end $$;

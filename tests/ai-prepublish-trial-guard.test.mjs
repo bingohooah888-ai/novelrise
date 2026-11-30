@@ -65,6 +65,7 @@ const provider = {
   }
 };
 const ledgerService = {
+  rpc: async () => ({ data: true }),
   supabaseUrl: 'https://wmlzjgvxgoyrovdhbqbg.supabase.co',
   from: () => {
     const filters = {};
@@ -197,6 +198,7 @@ let dbRow = {
   dbError = null;
 const queryLog = [];
 const serviceClient = {
+  rpc: async () => ({ data: true }),
   supabaseUrl: ledgerService.supabaseUrl,
   from: (table) => {
     assert.equal(table, 'novelight_ai_usage_requests');
@@ -228,6 +230,21 @@ assert.throws(
 const check = createExistingClaimVerifier({ serviceClient });
 const boundScope = { ...scope, requestHash: args.requestId };
 assert.equal(await check(boundScope), true);
+assert.equal(
+  await createExistingClaimVerifier({
+    serviceClient: { ...serviceClient, rpc: async () => ({ data: false }) }
+  })(boundScope),
+  false
+);
+assert.equal(
+  await createExistingClaimVerifier({
+    serviceClient: {
+      ...serviceClient,
+      rpc: async () => ({ error: { message: 'Synthetic stop lookup failure' } })
+    }
+  })(boundScope),
+  false
+);
 assert.deepEqual(queryLog, [
   ['actor_id', actorId],
   ['request_hash', args.requestId]
