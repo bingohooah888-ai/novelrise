@@ -392,7 +392,10 @@ export function createTrialReceiptRecorder({
         .select('id')
         .maybeSingle();
       if (saved.error || !saved.data) throw Error('AI_RECEIPT_UNAVAILABLE');
-      if (!terminal) return;
+      if (!terminal) {
+        onStage('provider');
+        return;
+      }
       const charge = Number(
         (BigInt(input) * BigInt(scope.inputMicrosPerMillion) +
           BigInt(output) * BigInt(scope.outputMicrosPerMillion) +
@@ -407,6 +410,9 @@ export function createTrialReceiptRecorder({
         throw Error('AI_INVALID_SETTLEMENT');
       known = { id: saved.data.id, charge };
       await settle({ p_reservation_id: known.id, p_charged_micros: charge });
+      // Financial completion is not text normalization/validator completion.
+      // Restore the phase so an empty/invalid answer is not blamed on the RPC.
+      onStage('provider_validation');
     }
   };
 }

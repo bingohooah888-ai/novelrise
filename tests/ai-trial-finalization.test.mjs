@@ -93,7 +93,11 @@ function fixture({
       return { data: true };
     }
   };
-  const recorder = createTrialReceiptRecorder({ scope, serviceClient: client });
+  const recorder = createTrialReceiptRecorder({
+    scope,
+    serviceClient: client,
+    onStage: (name) => stages.push(name)
+  });
   const rawProvider = createTrialOpenAiProvider({
     apiKey: 'fixture-only',
     projectId: 'proj_Fixture',
@@ -243,6 +247,7 @@ test('cut body retains headers/full reservation; empty text may settle cost but 
   await assert.rejects(empty.run);
   assert.equal(empty.inspect().row.status, 'settled');
   assert.equal(empty.inspect().posts, 1);
+  assert.equal(empty.inspect().stages.at(-1), 'provider_validation');
 });
 
 test('diagnostics accept only fixed stages/codes and never error bodies/stacks', () => {
