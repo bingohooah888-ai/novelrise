@@ -272,3 +272,12 @@ body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-tags 
 body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-action{color:var(--c-gold-bright);margin-top:auto;padding-top:5px}
 @media(max-width:900px){body.novelight-page-contest .contest-entries-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:560px){.contest-reader-hero{padding-top:12px}.contest-reader-hero-inner{width:calc(100% - 24px)}.contest-reader-hero-link{border-radius:10px}.contest-reader-hero-inner>p{font-size:13px}body.novelight-page-contest #entries{padding-top:24px}body.novelight-page-contest .contest-entries-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}body.novelight-page-contest .contest-entry-card-copy{padding:10px 8px 12px}body.novelight-page-contest .contest-entry-card-reader h3{font-size:13px}}
+
+/* Contest cards: readable copy on light panels; keep the shared cover renderer in the existing frame. */
+body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-copy{background:#faf6ed;color:#20242b;gap:10px}
+body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-copy h3{color:#20242b;font-size:16px;font-weight:750;line-height:1.5;min-height:4.5em;-webkit-line-clamp:3}
+body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-tags span{color:#624417;background:#f0e5ce;border:1px solid #c9af81;font-size:12px;font-weight:700;line-height:1.4}
+body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-action{color:#68451b;font-size:13px;font-weight:800}
+body.novelight-page-contest .contest-entry-card-reader .contest-entry-cover-placeholder{color:#e8c77f}
+body.novelight-page-contest .contest-entry-cover .novelight-official-thumbnail{width:100%;height:100%;min-height:0;border:0;border-radius:0}
+@media(max-width:560px){body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-copy h3{font-size:14px}body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-tags span{font-size:11px}}

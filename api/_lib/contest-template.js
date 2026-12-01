@@ -182,6 +182,7 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
   <script src="novelight-client.js"></script>
   <script src="novelight-contest-entry.js"></script>
   <script src="novelight-contest-page.js"></script>
+  <script src="novelight-thumbnail-runtime.js" data-novelight-thumbnail-runtime="covers"></script>
 </body>
 </html>
 `;

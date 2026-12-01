@@ -25,7 +25,8 @@
     'series',
     'reading-history',
     'special-zone',
-    'my-novels'
+    'my-novels',
+    'contest'
   ]);
   let client = null;
   let scheduled = false;
@@ -96,7 +97,8 @@
       'a.community-link[href*="novel.html?id="], a.community-link[data-community-work]',
       'a.curation-work[href*="novel.html?id="]',
       'a.zone-card[href*="novel.html?id="]',
-      'a.novelight-curation-public-item[href*="novel.html?id="]'
+      'a.novelight-curation-public-item[href*="novel.html?id="]',
+      'body.novelight-page-contest a.contest-entry-card-link[href*="novel.html?id="]'
     ].join(',');
     return Array.from(document.querySelectorAll(selector));
   }
@@ -267,9 +269,13 @@
             placeholder.replaceWith(cover);
           } else {
             const media = cachedMediaNode(publicUrl);
+            const contestPlaceholder = link.classList.contains('contest-entry-card-link')
+              ? link.querySelector('.novel-cover-placeholder')
+              : null;
             media.classList.add('novelight-custom-cover');
             media.querySelector('img')?.addEventListener('error', () => {
-              media.remove();
+              if (contestPlaceholder) media.replaceWith(contestPlaceholder);
+              else media.remove();
               link.classList.remove('novelight-has-custom-cover');
             }, { once: true });
             insertMedia(link, media);

@@ -140,17 +140,21 @@
     const cover = document.createElement('div');
     cover.className = 'contest-entry-cover';
     const placeholder = document.createElement('div');
-    placeholder.className = 'contest-entry-cover-placeholder';
+    placeholder.className = 'contest-entry-cover-placeholder novel-cover-placeholder';
     placeholder.textContent = '✦';
     placeholder.setAttribute('aria-hidden', 'true');
     const url = String(work.thumbnail_url || '').trim();
     if (/^https:\/\//i.test(url)) {
       const image = document.createElement('img');
-      image.className = 'contest-entry-cover-image';
+      image.className = 'contest-entry-cover-image novel-cover-image';
       image.alt = '';
       image.loading = 'lazy';
       image.decoding = 'async';
-      image.addEventListener('error', () => cover.replaceChildren(placeholder), { once: true });
+      image.addEventListener('error', () => {
+        // Shared runtime restores the official cover if a custom cover fails.
+        if (image.dataset.novelightCustomCover === '1') return;
+        cover.replaceChildren(placeholder);
+      });
       image.src = url;
       cover.append(image);
     } else {
