@@ -770,8 +770,25 @@ export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
 // project publishable key and the current reader bearer, never a service key.
 // No public route, AI provider, tracking, impression or scoring writes.
 export function createOfflineReaderSelectionReader({
-  createReaderClient
+  createReaderClient,
+  sourceNovelIds
 } = {}) {
+  // Server-only consent ceiling, never a substitute for public/RLS checks.
+  if (
+    sourceNovelIds !== undefined &&
+    (!Array.isArray(sourceNovelIds) ||
+      !sourceNovelIds.length ||
+      sourceNovelIds.length > 24 ||
+      !sourceNovelIds.every(
+        (id) => typeof id === 'string' && /^[1-9][0-9]{0,19}$/.test(id)
+      ) ||
+      new Set(sourceNovelIds).size !== sourceNovelIds.length)
+  )
+    invalid();
+  const sourceIds =
+    sourceNovelIds === undefined
+      ? null
+      : Object.freeze([...sourceNovelIds].sort());
   async function load(feature, selection, token) {
     const natural = feature === 'natural-search-ai';
     if (!natural && feature !== 'discovery-assistant') invalid();
@@ -792,9 +809,10 @@ export function createOfflineReaderSelectionReader({
     if (typeof actor?.id !== 'string' || !actor.id) invalid();
 
     // Neutral search is the existing bounded candidate source. Discovery
-    // uses the recent neutral list. AI only selects evidence in source order.
+    // uses the recent neutral list by default. A server-restricted trial uses
+    // the query to find consented candidates, keeping the same neutral order.
     const result = await client.rpc('novelight_neutral_search_v2', {
-      p_keyword: natural ? query : null,
+      p_keyword: natural || sourceIds ? query : null,
       p_genre: genre || null,
       p_official_tag_ids: tagIds,
       p_sort: 'new',
@@ -803,12 +821,15 @@ export function createOfflineReaderSelectionReader({
     });
     if (result?.error || !Array.isArray(result?.data)) invalid();
     if (result.data.length > 24) invalid();
-    const candidateIds = result.data.map((row) => {
+    const allIds = result.data.map((row) => {
       const id = text(row?.novel_id, 20);
       if (!/^[1-9][0-9]{0,19}$/u.test(id)) invalid();
       return id;
     });
-    if (new Set(candidateIds).size !== candidateIds.length) invalid();
+    if (new Set(allIds).size !== allIds.length) invalid();
+    const candidateIds = sourceIds
+      ? allIds.filter((id) => sourceIds.includes(id))
+      : allIds;
     if (!candidateIds.length) invalid();
 
     const metadata = await client.rpc('novelight_search_card_metadata', {
@@ -834,6 +855,7 @@ export function createOfflineReaderSelectionReader({
     const requestedTags = new Map();
     for (const row of result.data) {
       const id = row.novel_id;
+      if (!candidateIds.includes(id)) continue;
       const current = currentRows.get(id);
       // Missing card metadata also excludes works unpublished since search.
       if (excluded.has(id) || current?.content_rating !== 'general') {
@@ -900,7 +922,8 @@ export function createOfflineReaderSelectionReader({
     const requestHash = selectionDigest([
       prepared.requestHash,
       tagIds,
-      selectionDigest(token)
+      selectionDigest(token),
+      ...(sourceIds ? [sourceIds] : [])
     ]);
     return { input, prepared, requestHash };
   }

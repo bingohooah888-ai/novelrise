@@ -43,6 +43,7 @@ export function createTextReaders({
   admin,
   env,
   checkSession,
+  sourceNovelIds,
   now = Date.now
 }) {
   const dependencies = {
@@ -60,7 +61,10 @@ export function createTextReaders({
   return {
     owner: createOfflineOwnerEvidenceReader(dependencies),
     readerEvidence: createOfflineReaderEvidenceReader(dependencies),
-    reader: createOfflineReaderSelectionReader(dependencies),
+    reader: createOfflineReaderSelectionReader({
+      ...dependencies,
+      sourceNovelIds
+    }),
     selection: createOfflineAdminSelectionReader(adminDependencies),
     policy: createOfflineAdminPolicyReader(adminDependencies),
     report: createOfflineAdminReportReader(adminDependencies),

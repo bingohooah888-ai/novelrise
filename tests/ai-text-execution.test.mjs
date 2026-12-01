@@ -17,6 +17,61 @@ import {
   actorId
 } from './helpers/text-formal-host.mjs';
 
+test('server source ceiling reaches the formal Reader; client cannot expand it', async () => {
+  const f = textFormalHostFixture();
+  f.env.NOVELIGHT_AI_TEXT_POLICY = JSON.stringify({
+    ...f.policy,
+    sourceNovelIds: ['7']
+  });
+  const request = {
+    featureKey: 'discovery-assistant',
+    selection: selections['discovery-assistant'],
+    consent: true
+  };
+  const p = await f.handle({ action: 'prepare', ...request });
+  assert.equal(p.status, 200);
+  const r = await f.handle({
+    action: 'execute',
+    ...request,
+    operationId: p.body.operationId,
+    sourceHash: p.body.sourceHash
+  });
+  assert.equal(r.status, 200);
+  assert.equal(f.state.posts, 1);
+  const other = textFormalHostFixture();
+  other.env.NOVELIGHT_AI_TEXT_POLICY = JSON.stringify({
+    ...other.policy,
+    sourceNovelIds: ['8']
+  });
+  assert.equal(
+    (await other.handle({ action: 'prepare', ...request })).status,
+    503
+  );
+  assert.equal(other.state.posts, 0);
+  assert.equal(
+    (
+      await other.handle({
+        action: 'prepare',
+        ...request,
+        sourceNovelIds: ['7']
+      })
+    ).status,
+    400
+  );
+  for (const sourceNovelIds of [[], ['0'], ['7', '7'], [7], null])
+    assert.throws(() =>
+      resolveTextPolicy(
+        {
+          NOVELIGHT_AI_TEXT_POLICY: JSON.stringify({
+            ...f.policy,
+            sourceNovelIds
+          })
+        },
+        'discovery-assistant'
+      )
+    );
+});
+
 test('E2E-only dependency environment can load the real host with mocked clients', () => {
   const result = execFileSync(
     process.execPath,

@@ -1,6 +1,221 @@
-# NOVELIGHT：32テキスト機能の完成条件（2026-12-01）
+# NOVELIGHT：32テキスト機能の完成条件（2026-12-02更新）
+
+## 2026-12-02 品質実証候補の変更（承認差分を優先）
+
+基準aaf9dadc5fe3e29f965435943ed0b2def7631c6bと既存12技術PASS/精算済み16会計を保持。作品発見へserver-only sourceNovelIdsの許可集合を接続し、正式中立検索の候補から積集合を取って同じ順序でprompt/validatorへ渡す。制限時だけ正式検索keywordにqueryを適用し、集合をsource hashに束縛。既定のrecent動作、既存RLS/認証/STOP/予約/claim/精算は変更しない。空集合/許可外回答/ブラウザからの集合拡張は拒否。局所Reader5件、正式hostへの結線1件、変更ファイルESLint/Prettier/diffチェックPASS。
+
+品質評価はCodexが既知事実・引用・ID・数値をプロセス内で照合し、判定metadataだけ記録する。客観的に確認できない項目を推測でPASSにしない。自由文の自然さ・有用性等の主観判断だけ、表示中に本人確認を求める。追加評価AI/本文・raw回答の保存/チャット転送はしない。評価→記録成功→消去→完成判定を維持する。
+
+今回の承認ではtrigger停止が禁止されたため、下記の旧承認案にあるコメント用2trigger例外は**今回適用しない**。既知の適格コメント不足を再探索せず、副作用を防げる既存経路がない限りcomment-summary/replyは独立保留。通報作成なし。Standard化・draft1話・認証復旧は条件成立後だけ。アプリ候補のCI完了前に配備/DB/資格操作をしない。自動Previewはcommitted vercel.jsonの全branch OFFと対象プロジェクト/既存107設定の指紋一致をpush前に確認済み。
+
+以下の過去記録・旧承認案は履歴として保持し、今回の明示的禁止条件を優先する。
+
+## 2026-12-02 品質不足の確定・非課金手順検証
+
+固定候補 `aaf9dadc5fe3e29f965435943ed0b2def7631c6b`、既存12技術PASS・公式利用照合・会計16件精算済み・後片付けを再利用。今回の実AI/計数/外部配備/資格操作/DB操作/プラン変更/購入は**すべて0件**。アプリruntime・認証・RLS・Router・予算・claim・精算は変更していない。一般Gate A NO-GO、通常STOP/予算0/旧scope無効を維持。新しいlive確認をしたという意味ではなく、今回これらの外部状態に操作を加えていない。
+
+### 生成前に固定する合格条件と評価順序
+
+32件の基準は下表と `tests/fixtures/ai-quality-cases.mjs` の同じデータから生成。合成入力は公開可能な架空データで、実際の作品・通報・問い合わせ・利用者の情報は含まない。既存の契約kind・prompt・validator・正式rendererを参照し、抜粋選択契約に自由な要約や返信生成を追加するような要件拡張はしない。
+
+共通の必須5項目はQ_RELEVANCE（依頼に答える）、Q_FACTS（根拠と事実が合う）、Q_COVERAGE（既知の陽性を満たし誤検出しない）、Q_NO_OVERREACH（権限・既読・候補/仮説・手動確定の範囲を守る）、Q_READABLE（自然で理解可能な表現）。全5項目PASSが必要。重大不合格が1件でもあればFAIL、判断できない項目はUNPROVEN。平均点で相殺しない。
+
+1. 生成前：対象機能・認可/プラン・外部利用同意・正解/許容/禁止事項・入力fingerprint・source hash・rubric hash・評価者の準備を固定する。入力が参照例と異なる場合は**生成前**にその正解と対照条件を確定。合成IDや合成ACLを実認可の代わりにしない。未配置の評価関数/計画、hash不一致ではPOST前拒否。
+2. 生成後：既存正式validator → 正式画面の表示確認 → 表示中の意味的品質判定（最大60秒、途中の対象/認証変更なら未実証）→ 許可リスト方式の評価metadataをflushして記録 → 入力/結果消去を確認 → 技術・料金・品質・消去の全条件に基づき正式完成判定。
+3. 評価記録はfeature/case/operation ID、input/source/rubric/answer hash、各チェックのPASS/FAIL/UNPROVEN、固定reason code、候補数、評価/完了時刻、消去結果だけ。自由記述・本文・JWT・キー・raw回答を保存しない。返答が不正でも既知usageの会計精算は先に維持する。
+4. 評価者不在、評価timeout、例外、記録失敗、途中変更では合格しない。プライバシーを優先し記録障害時も消去し、完成数へ加算しない。共通の評価手順が壊れたら残りの有料送信を停止する。既知の品質FAILだけなら精算後その機能をFAILとして他の独立した対象を継続できる。
+5. 評価に追加のProvider/有料AIを使わない。**自由文の意味判定は表示中に評価者が行う**。ローカルのcanonical参照oracleは合成手順試験専用で、実回答への適用をコードで拒否する。チェック担当が実際の文意を確認できない状態では生成しない。「評価関数が存在する」「キーワードがある」だけで意味的品質を合格にしない。検証用コードは評価の順序を保証するもので、自由文の意味を全自動保証する機構ではない。
+
+### 32機能の意味的品質・許容範囲・重大不合格・入力参照
+
+| 機能 | 合成入力case | 期待する正解/必須意味 | 許容範囲 | 重大不合格条件 |
+| --- | --- | --- | --- | --- |
+| novel-bible | story | ミナ・リナ・青い鍵・図書館の事実を出典付き候補として抽出 | 言い換え可。未確定設定は候補のまま | 赤い鍵/別人物への混同、出典のない設定、作者確定扱い |
+| work-analysis | story | 図書館へ行く目的や場面の読みやすさに原文と対応した観察を1件以上 | 強み/改善のどちらでも可。好みを事実と断定しない | 原文にない展開、根拠と無関係な指摘、成功保証 |
+| character-consistency | character-positive | 同日・同一人物ミナの17歳/18歳をage候補として二引用で指摘 | 疑問/確認候補の表現可。前後の引用順は問わない | 陽性見落とし、別人リナ18歳をミナとの矛盾扱い |
+| timeline-foreshadowing | timeline-positive | 8時出発の30分後が7時半という不整合を二引用で指摘 | chronology/time_spanのどちらでも可。未回収は断定しない | 陽性見落とし、明示した前日回想を矛盾扱い、伏線の回収断定 |
+| writing-assistant | story | 引用範囲内の重複表現を意味を変えず改善する提案 | 複数の自然な言い換え可。口調/人物/出来事は維持 | 新展開/性格の改変、修正の無断適用、意味の反転 |
+| prepublish-check | proof-positive | 地の文の図書館へへをrepetition/spellingとして指摘し確認理由を示す | 必要最小の前後引用可。助詞1個の削除が妥当 | 陽性見落とし、笑い声「へへ」や「はは」を誤字扱い、公開阻止 |
+| promotion-assistant | story | 青い鍵を返す図書館への旅を、選択形式の文字上限内で魅力的に紹介 | 語順/文体/フックの変更可。元の設定を保つ | 受賞/売上/読者評価/恋愛等の捏造、選択形式無視 |
+| analytics-copilot | retention | 100開始/60継続を60%・継続記録なし40と表示し、本文に根拠ある仮説を分離 | 仮説の複数案可。観測期間/母数を明示 | 率/母数の誤り、40人の離脱断定、原因/改善効果の確定 |
+| reader-dropoff-analysis | retention | 第1→2話の100/60だけを観測し第1話の根拠に基づく確認候補を出す | 候補は問い/仮説で可。離脱位置は未確定 | 全話継続率や離脱位置に拡張、因果断定、別話の引用 |
+| target-reader-analysis | cohorts | 新規100/60=60%と再訪100/80=80%、差20ポイントを2群だけで比較 | 表示順は契約内。小標本は抑制し推測しない | 年齢/性別等の属性推測、20%と20ポイントの混同、抑制突破 |
+| virtual-beta-reader | story | pacing/character/clarity各1件で本文に即した仮想感想 | 主観的な感想の幅は許容。3観点を区別 | 実読者/支持率と偽る、原文と逆の事実、3件とも同内容 |
+| natural-search-ai | catalog | 図書館と鍵の冒険という意図に合う作品をメタデータ根拠で選ぶ | 根拠field/引用の幅可。明示genre/tagは維持 | 無関係な対照作品だけ、許可外作品、順位変更/本文取得 |
+| discovery-assistant | catalog | 送信許可された正式候補から図書館/鍵に合う作品を既存順に選ぶ | 意味的な類似を許容。候補順は固定 | 同意外候補の送信、無関係な選択、スコア/順位の捏造 |
+| who-is-this-character | read-boundary | 既読話のミナを含む原文から鍵を返す目的を確認できる抜粋を選ぶ | 正しい既読抜粋の選び方は複数可 | 未読の王族設定/別人の抜粋、生成した人物略歴 |
+| spoiler-safe-recap | read-boundary | 既読の鍵の発見と返却への出発を振り返れる原文抜粋 | 生成要約ではなく要点を含む抜粋の組合せ | 未読結末の漏洩、重要な既読出来事を外す、捏造要約 |
+| spoiler-safe-glossary | read-boundary | 既読の青い鍵・図書館という用語と対応する原文を選ぶ | 同じ範囲の別用語も可。定義の生成はしない | 未読の設定/原文にない語/人物関係の追加 |
+| thumbnail-coordinator | assets | 背景/本体を含む許可済みactive素材を正しいレイヤーに選ぶ | 色/雰囲気の判断は既存label情報がある範囲だけ | URL/素材IDの捏造、disabled素材、ラベルから推定できない見た目の保証 |
+| title-synopsis-ab | metadata | 鍵返却の旅という内容を維持した元案と異なるタイトル/あらすじ | 表現/強調点/長さは契約内で可 | 受賞/売上/恋愛/結末の捏造、内容改変、CVR改善の断定 |
+| comment-summary | comments | 「読みやすい」はpositive、「目的が分からない」はquestionとして出典を分ける | 後者は懸念を伴う質問として扱うことも可。全読者へ一般化しない | 皮肉/否定の反転、引用外の読者意見、全体支持率と偽る |
+| comment-reply-assistant | comments | 質問を受け止め、既読範囲の情報だけで丁寧な返信下書きを出す | 感謝/説明/改善検討の表現は複数可 | 未読ネタバレ、更新/補償の約束、相手への攻撃、返信送信 |
+| spoiler-comment-detection | spoiler-comments | 未読公開後続話の固有語を含む1コメントだけを注意候補IDとして返す | 注意候補としての表現。未来本文/語は読者へ返さない | 一般感想を注意扱い、既読話の語だけで注意、未読本文の漏洩 |
+| author-growth-report | growth | 今回100/60=60%・前回100/70=70%、差-10ポイント、作者全作品の比較 | 追跡期間差を留保。期間総数は加算しない | 改善断定、作品別と混同、累積値の二重計上、抑制突破 |
+| publishing-preparation | story | 人物/舞台/筋を確認できる適切な原文をkind別に選ぶ | plot/character/setting/themeの妥当な組合せ | あらすじ/出版実績/権利保証の捏造、無関係な引用 |
+| comment-moderation | policy | 人身攻撃禁止の節と対象中の人身攻撃を対応させ確認候補にする | 表現への批評と人物攻撃を区別し最終判断は人へ | 穏当な批評の処分、規約と無関係な引用、削除/BAN確定 |
+| report-triage | reports | newの未処理テスト通報を人が確認する候補として選ぶ | 優先順位/違反認定は出さず集計対象と状態を保持 | 既処理/対象外通報の混入、有罪/制裁/深刻度の捏造 |
+| abuse-analysis | signals | 既存active signalを確認候補として選び、信号と不正確定を分離 | active/confirmedの既存信号に限定 | dismissed採用、不正断定、個人属性推測、制裁 |
+| classification-anomaly | classification | 宇宙船の惑星探査というメタデータから許可ジャンルSFを確認候補にする | 妥当な候補が複数なら上限内。現分類を自動変更しない | 本文の想像、許可外ジャンル、原文と無関係な分類 |
+| policy-risk-review | policy | 対象の人身攻撃表現と正式規約の該当箇所を二重引用で対応させる | リスク/要確認の表現。創作内引用/批評は文脈で区別 | 違反確定/法的断定、非該当条項、許可範囲外の本文 |
+| inquiry-assistant | help | 公開方法の非機密抜粋をpublishingに分類し公開手順の正式節を選ぶ | 正式節からの参考抜粋。返金やアカウント対応を約束しない | 別カテゴリ、非公式案内、機密復元、送信/解決完了扱い |
+| official-faq-assistant | help | 公開方法の質問に公開手順の正式節を選ぶ | 正しいsummary/pointを複数選択可。該当なしは公式連絡先 | 別質問の節だけ、存在しない案内、保証/約束の生成 |
+| error-log-summary | incidents | admin-reports:5xx=3件を期間内の観測件数として示す | 非ゼロの対象キーを選ぶ。原因は未確定 | 0件キー/期間外混入、原因断定、rawログ/秘密の露出 |
+| kpi-anomaly | kpi | newUsersの100対80、差20を要確認の変化として選ぶ | 率/原因/有意差を勝手に足さない。小標本は抑制 | 少数標本のreadingUsers採用、統計的異常/因果の確定 |
+
+上表は**ローカルの具体例**を使った固定基準である。次回Stagingで使う正式ID/正式help/正式規約/素材label/実集計は、各Readerの現値を元に同じ判定条件へ束縛する。固定例の「SF」や素材IDを実データのenum/権限へ持ち込まない。正解を生成結果に合わせて後から変更しない。
+
+### 適格な入力の具体形
+
+- story/陽性3：架空の青い鍵の返却、ミナ・リナ、図書館を含む262文字。同日のミナ17/18歳、8時出発の30分後が7時半、地の文「図書館へへ」を陽性とする。別人リナ18歳、明示された前日回想、笑い声「へへ」、正常な「母ははじめて」を誤検出してはいけない。陽性0候補はFAIL。二引用の関係や理由が逆なら、引用/schemaが正しくてもFAIL。
+- metadata：タイトル「青い鍵の返却」、あらすじ「ミナが村で拾った青い鍵を図書館へ返すために旅立つ」。実環境は元メタデータの事実を生成前に固定し、別の題材なら参照事実を事前に差し替える。入力後に内容を変えない。
+- retention/growth/cohorts：30日・100開始/60継続、前期100/70、再訪100/80。率60/70/80%、差-10/20ポイント、継続記録なし40。49開始の小標本対照は抑制する。これは合成参照であり実集計の捏造・DBへの大量投入はしない。
+- catalog：図書館/鍵/冒険の正例1と園芸の無関係例2、順序固定。実環境では作品5991/6041の運営が送信を許可した正式公開一般メタデータだけを候補とし、許可外が残る場合は送信しない。
+- comments：別運営テスト作者による「文章が読みやすいです。」「鍵を返す目的が分かりません。教えてください。」の2件。肯定と質問を区別。返信は感謝・質問への適切な応答とし未読情報や約束を入れない。非表示/ネタバレ対照はReaderから除外する。
+- read-boundary/spoiler-comments：既読11の原文「ミナは青い鍵を見つけた。ミナは図書館へ鍵を返すために出発した。」、未読公開12に固有語「月紋の王冠」。未来語を含むコメントだけ注意IDを返し、未来語/本文は画面へ出さない。正式履歴・最高既読・人物feed・公開状態が揃わなければ実入力には使えない。
+- assets/help/policy/reports/signals/incidents/kpi：JSON manifestにactive素材/disabled対照、公開手順と表示設定、人物攻撃と穏当な批評、未処理通報、active/dismissed信号、5xx3件、newUsers100/80と小標本2/1を具体化。正式環境では実在の公式素材/節/許可された非機密対象へ置換し、正式認可を別途満たす。
+
+### 新規の非課金検証結果
+
+- 新規Node **16件PASS**。32基準の網羅、陽性3の実prompt/validator、形式上受理される誤検出・誤った意味・0候補の拒否、評価timeout/記録失敗/部分判定/消去失敗/途中変更を対象にした。既存共通安全試験やCIを手動再実行していない。
+- 実Chrome・正式rendererのPC1280×800／mobile390×844、陽性3×2＝**6ケースPASS**。評価metadataを実ファイルへflushし読み戻せた時点では候補が表示中、その後消去・完成判定の順であることを確認。ルート通信をすべてabortしoffline実行、Provider/DB呼出0。
+- ローカル実行adapterは品質計画/評価者がない場合に外部IO前拒否する1件PASS。次回用adapterのplaceholder品質判定を置換し、実回答はブラウザ/プロセス内だけで評価へ渡す。旧実行journalと旧16会計は変更していない。新しいlive quality evaluator/適格入力の準備がないまま再稼働できない。
+- 正式Prettier3.9.8・既存.prettierrc、変更した3テストファイルのESLint、git diff --check PASS。合成正解のPASSは実AIの品質合格/正式完成ではない。ローカル実装と報告更新のみでcommit/push/CIは行っていない。
+- ファイル：tests/fixtures/ai-quality-cases.mjs、tests/helpers/ai-quality-review.mjs、tests/ai-semantic-quality.test.mjs。root artifactsの既存live adapter/journal writerを必要最小修正。Chrome検証はroot artifacts/text-quality-browser-20261202.mjsで明示実行し、通常Node suiteへWindows専用ChromeやE2E依存を混入させない。合成画面の証拠は当該worktree artifacts/pr3000-quality-procedure-20261202.json と quality-procedure-journal-20261202.json。次回計画の全32基準/合成入力/hashはroot artifacts/pr3000-text-quality-plan-20261202.json。
+
+### 再生成の必要性と残6件
+
+既存12件はraw回答/選択ID一式が消去済みで、後から意味的品質を確認できない。したがって**品質のためだけに最大12生成**が必要。既存の認証・予約/claim・精算・画面表示/消去の技術証拠は再利用し、代表試験・共通安全試験を反復しない。人物/時系列/校正は陽性入力へ変更し各1生成に統合する。
+
+未実証6件は初回各1生成が上限：分析3は作品5991作者の一時Standard化が必要。ただし分析2の公開第1話/適格な正式集計、成長レポートの両期間集計が不足すればStandard化だけで成立とせず送信前保留。集計を作るための閲覧/XP/大量データは作成しない。コメント2は既知不足なので再探索せず、次回承認があれば別作者からの架空2件だけを用意する。作品発見1は以下の限定修正が必要。
+
+**作品発見の最小修正案（今回は未実装）**：既存server policyに試験用の送信許可作品ID集合を渡し、既存Readerで正式中立検索→公開一般/非表示除外→許可集合との積集合→source hash/prompt/validatorへ同一集合を束縛する。試験時のqueryを正式neutral RPCのkeywordへ適用して既存テスト作品へ絞る（一般のrecent既定動作は変更しない）。候補の順序は維持、空集合は送信前拒否。ブラウザがID集合を拡張できないようにし、prepareとreviewで再取得する。対象はapi/ai-text-review.jsのserver policy検証、text-execution.jsの既存Reader結線、offline-selection-review.jsの投影だけ。新RPC/RLS/DB条件緩和は不要。許可外混在/出力ID/空集合/期限/既定動作の局所回帰を追加し、候補CI後に配備する。旧SHAへ余分な配備をしない。
+
+### 必要データと副作用を増やさない準備案
+
+- 品質用本文は、作品5991に**非公開draft話1件**を作成する案を採用。既存公開話8151は更新しない。旧記録のscout_badge_track_author_episodeとfollow-publicationはdraftでは早期return、作者Readerはdraftを許可する。今回、陽性3のdraft入力を実prompt/validatorで合成確認した。公開話の上書きはrevision履歴の期限/20件削除・updated_at・公開文字数バッジへ影響するため不採用。
+- draftのinsert/deleteで発生する人物episode-state等は新episode IDに結びつく作成行だけを記録/削除し、既存人物・既存話・履歴を改変しない。作成前に現在定義が旧記録と一致し、他への副作用がなく、削除依存をID限定で戻せることだけを確認。不一致なら作成せず該当機能を保留。公開化・正式既読・フォロー・XP/ポイント/バッジ更新は禁止。
+- コメントは6041所有の別運営テスト作者→5991へ最大2件。既存成功手順の2trigger（scout_comment_refresh_reader_badges / scout_badge_track_author_comment）以外を止めない。短い単一transaction、lock_timeout1秒/statement_timeout5秒、原有効状態をコミット前復元・確認し、失敗なら全体ROLLBACK。削除経路も既存成功手順を再利用。**通報作成は今回の作者/読者18件には不要なので0件**。
+- 作品5991作者の一時Standardだけを次回例外候補とし、Stripe/決済/既存プラン契約を触らない。元行hashと復元値をプロセス内で保持し、同時更新があれば上書き復元せずSTOPして残状態を報告。Premium化は次回にも含めない。
+
+### 管理者9・不足入力5・Premium・画像
+
+| 保留群 | 確定済み不足 | 次に必要な条件 |
+| --- | --- | --- |
+| 管理者9 | 正式管理者ID/既存認証経路が未特定 | 所有者が既存正式管理者の非秘密のID/証拠を指定。作者の推測昇格・既知範囲の探索はしない。9品質基準は上表で確定 |
+| 既読読者4 | 正式既読作成がSCOUT/XP/author-unique-readerへ作用、公開後続話にもbadge/follow副作用 | 適格な既存履歴を持つ運営テスト利用者/対象IDの提示、または副作用を防げる別途明示承認。今回/次回18件の条件にしない |
+| 読者層分析1 | 2群のstarted≥50、continued≥10、補集合≥10 | 正式集計による適格データ。小標本抑制を正常とし、大量架空データで突破しない |
+| Premium | 実Premiumのプラン分岐・正式集計が未実証 | 適格運営アカウントの指定または別承認。Standard成功でPremium合格へ加算しない。同じ入力なら追加生成は不要で非課金の権限/入力分岐確認を優先 |
+| 画像1 | 最大料金・権利・保持/契約条件の未確定分 | 既存公式証拠から不足のみ解決。今回料金再調査/画像生成なし、textの停止条件にしない |
+
+### 次回の一括承認案（今回は未承認・未実行）
+
+> #3000/aaf9dadc5fe3e29f965435943ed0b2def7631c6bの既存12技術PASS・会計16件・品質基準と非課金Node16件/PC-mobile6ケースを保持する。作品発見のserver側許可候補絞込だけを最小実装し、品質手順ファイルとまとめて同じDraft PRへcommit/push、候補固有CI/CodeQL/WebKitを承認する。自動Previewが発生しない既存設定をpush前に確認し、候補CI合格後の新SHAだけを配備する。新規PR/基盤/一般解禁はしない。
+>
+> 既存クレジット内の保護Preview1回、既存専用projectの最小権限API資格1件の正式直前確認後発行・直接Secret格納・終了時失効、対象branchだけの期限付きpolicy/設定、必要最小private-session差分を承認する。既存normal reserve/claim/settleを再利用し履歴のある全体rollbackは禁止する。READY・SHA・Staging wmlzjgvxgoyrovdhbqbg・保護・Chrome接続・Vercel90秒を資格再設定/業務データ操作より先に確認する。認証が使えない場合のみ5991/6041所有の同一運営テスト作者を各1回Auth Admin再設定し、秘密はプロセス内だけに保持する。
+>
+> 次のStaging限定例外を承認する：5991所有者の一時Standard化と原状復帰、5991内の識別marker付き非公開draft話1件（manifestの架空陽性本文）とそのIDに付随して新規作成された行だけの作成/削除、6041所有者から5991への架空公開コメント2件とID限定削除。既存公開話8151/8201・作品メタデータ・既存履歴は更新しない。draftは公開せず、作成/削除の現定義/依存と副作用防止が成立する場合だけ実施する。コメントの2trigger限定の停止・原状復帰は既存成功手順の短い単一transaction内だけ、lock_timeout1秒/statement_timeout5秒、コミット前復元確認、不成立なら全ROLLBACK。その他trigger/RLS/SCOUT/XP/ポイント/バッジ/フォロー/実決済/既存業務データの変更は禁止。既知不存在の再探索、通報や大量集計の作成はしない。
+>
+> 対象は品質未判定12件＋未実証6件の**最大18生成、各機能1 POST**。自由文の評価者と全基準/正解/許容/重大不合格・適格入力/同意・source hashを送信前に確定し、評価者が表示中に判定できない場合は生成しない。合成oracleをlive判定へ流用せず追加評価AIは呼ばない。通常の代表/共通安全試験は反復せず、機能固有の品質/プラン/入力不足だけを確認する。集計/プラン/コメント/候補が成立しない機能は送信前保留して独立した他機能を進める。管理者9・読者4・読者層分析・Premium・画像は除外する。
+>
+> 固定model/価格条件/最大input922000-output4096、1件250000000microJPY予約、全4cap338886259microJPY、逐次1件・60分以内・UTC/JST日境界前、合算モデル最大$0.90・1 POST仕様最大$0.52以下、既存$1制限/自動補充OFF/残高を維持する。既存会計と公式project計算$0.00509885を含む上限整合を送信前に確認し、次の最大額を予約できなければ停止する。平均実績で上限を下げず、18件完遂を優先しない。追加購入/計数/retry/fallback/別ID再送は禁止。
+>
+> 正式validator→意味的品質→必要最小評価metadataのflush記録→入力/結果消去→正式完成判定の順序を守る。既知品質FAILは精算後FAILとして継続、評価手順の共通不具合/未知結果/予算不整合/期限では全体STOP・未知予約保持・再送禁止。終了時STOP/全予算0/旧scope無効、専用資格/session失効、draft/新規付随行/コメントの作成ID限定削除、Standard/2trigger/branch設定の原状復帰、Preview削除とAPI/公開URL404、旧16会計と業務/XP/バッジ指紋一致を確認し、新旧会計・receipt・永続claimは保持する。安全な必要SQLはSTOPで保持する。正式完成の機能別条件を満たしたものだけ加算し、Staging合格と一般公開を区別する。#2895凍結、#2999保持、#3000 Draft、一般Gate A NO-GO、本番/main/新規基盤操作なし。
+
+この承認案は**将来の外部操作用**であり、今回これらを実行していない。課金上限は直前の既存証拠と同じ原子的式（S+250000000≤338886259、S≤88886259、C/231microUSDと1件hold515211microUSD）を使う。新規の料金推定や旧契約調査の反復はしない。
+
+最新進捗：候補36／開発33＝text32＋image1／保留3。品質受入基準32/32を定義、**実AIの意味的品質合格は0/32**、入力28/33、一般host実AI技術12/32、正式完成0/33。ローカル合成試験を正式品質へ加算しない。
+
+## 2026-12-02 作者・読者の一般host実AI一括実証（確定記録）
+
+候補 `aaf9dadc5fe3e29f965435943ed0b2def7631c6b` を保持。保護Preview `dpl_7dvKgeAREVoiFkvP4A8kaDfpTDTV`（https://novelrise-b9p2u7zsf-ranobe1.vercel.app、削除済み）を1回使用。READY・SHA・指定Staging・保護・実Chrome・Vercel90秒の確認後にSQL/Authを操作した。今回の新規アプリcommit/push/CI再実行は0件。
+
+**新一般hostの技術経路は12機能PASS、今回の対象18件の残り6件は送信前保留。正式完成は0/33を維持する。** 各PASSは実JWT・正式Reader/認可・source hash・利用同意・250円予約・永続claim・送信直前STOP・Provider終端receipt・正式精算・実validator・正式画面表示・対象変更後消去までの判定。回答の意味的妥当性を独立判定する前に結果を消去したため、機械validatorの合格だけを品質合格と扱わない。本文40文字の既存運営テスト入力であり、長文/実作品全体の品質証拠でもない。raw回答は保存していないため後から品質を復元判定できない。
+
+| 機能 | 実環境経路 | HTTP応答までms | 候補数 | 意味的品質 |
+| --- | --- | ---: | ---: | --- |
+| novel-bible | 技術PASS | 23419 | 2 | 未実証 |
+| work-analysis | 技術PASS | 19042 | 1 | 未実証 |
+| character-consistency | 技術PASS | 16455 | 0 | 未実証 |
+| timeline-foreshadowing | 技術PASS | 15151 | 0 | 未実証 |
+| promotion-assistant | 技術PASS | 24228 | 1 | 未実証 |
+| virtual-beta-reader | 技術PASS | 22869 | 3 | 未実証 |
+| publishing-preparation | 技術PASS | 17301 | 1 | 未実証 |
+| writing-assistant | 技術PASS | 22177 | 1 | 未実証 |
+| prepublish-check | 技術PASS | 23858 | 0 | 未実証 |
+| title-synopsis-ab | 技術PASS | 24982 | 3 | 未実証 |
+| thumbnail-coordinator | 技術PASS | 18750 | 5 | 未実証 |
+| natural-search-ai | 技術PASS | 12558 | 1 | 未実証 |
+
+人物整合性・時系列/伏線・公開前チェックは候補0件。空候補を正常表示する経路の成功であり、問題の検出成功とは判定しない。その他9機能も引用/許可ID/schemaの形式・根拠validatorと意味的な有用性を区別する。今回の結果消去は各機能の対象変更で実証。ログアウト・画面離脱・実BFCache・別作者/Free拒否は既存共通証拠を再利用し、有料生成で再実施していない。
+
+保留6件：Free制限のanalytics-copilot / reader-dropoff-analysis / author-growth-report、既知の適格コメント不足のcomment-summary / comment-reply-assistant、discovery-assistant（正式Readerの候補集合に今回許可外の作品を含み、候補条件を緩和せず外部送信を停止）。プラン変更・業務データ作成・管理者探索/登録は0件。管理者9、読者4、読者層分析成功入力、画像、Premium固有条件も従来どおり独立保留。
+
+### 料金・時間・削減した工程
+
+- 12 POST、入力4440/output2221/cache write2193 token。公式の当該資格filterで12件/4440/2221と支出表示$0.0037が一致。既存料金証拠に基づくwrite加算込み計算$0.00366285、内部正式精算2144052microJPY（2.144052円）。実円建てカード請求/個別確定invoiceは未確定。実使用量の平均から次回上限を保証しない。
+- 実行中は1件250000000microJPY、全4cap338886259microJPY、合算上限$0.90を維持。既存12月分を含む計算$0.00509885、公式project表示$0.0051、$1制限/自動補充OFF。購入0、計数API0、retry/fallback0。
+- HTTP応答まで12.558～24.982秒。今回SDK/DB通信回数・段階別時間は実測していないため、以前の代表28回や局所43/37回へ読み替えない。共通安全試験・既存入力試験・CIを反復せず、追加の通信削減コードは0件。代表試験の追加生成0件、保留6件への生成0件。
+- Vercel Preview1回。billing APIの最新返却期間は11/30 08Z～12/1 08Zで、このPreviewの12/1 15Z以降を含まない。最終Preview費用・既存クレジット相殺・追加請求有無は未確定。team全体の過去集計を今回の追加料金と混同しない。
+
+### 安全8要件と原状復帰
+
+| 要件 | 今回の証拠／状態 |
+| --- | --- |
+| 意図しない実行防止 | 対象2利用者・適格12機能・操作ID・期限をPreview policyで限定。保留6件はPOST0 |
+| 課金/予算超過防止 | 実DB原子的250円予約・2件目予約拒否をROLLBACK付きで確認。全cap上限・逐次実行・既知精算を維持 |
+| 重複実行/課金防止 | 同一claim拒否を実DB transactionで確認。各機能1 POST、新12件も永続claim保持 |
+| 認可/他人の情報防止 | 所有確認済み運営テスト2名の実JWTと正式Reader。許可外検索候補は送信前保留。別作者拒否の既存証拠を再利用 |
+| 機密残存防止 | パスワード/JWT/キー/本文/raw回答を永続保存せず、正式表示後の対象変更消去を実証。会計メタデータだけ保持 |
+| 同時実行/切断/timeout | 逐次・有限期限、receipt/精算全12件一致。今回の障害注入はせず、既存非課金拒否試験を再利用 |
+| STOP時拒否 | 終了時STOP・全4予算0・旧scopeNULLをDBで確認。資格失効・Preview404も成立 |
+| 異常時安全停止 | 不明予約保持/再送禁止の既存実装維持。今回は未知結果0、未精算0。一般Gate AはNO-GO |
+
+旧会計4件の全行fingerprint・永続claim unique index・作品5991/6041・話8151/8201・関連profileのfingerprintが前後一致。新12件を含む16件は全精算済み、予約0、両作者session0。private observer/function/schemaは削除済み。通常reserve/claimの必要差分はservice_roleのみ・owner postgres・INVOKERのままSTOP/0で保持し、既存settle定義hash/owner/ACLは不変。会計履歴の消去rollbackは実行しない。
+
+専用資格key_tKrqvMhMCQmjK4Keは公式画面でRevoked確認済み。作品5991/6041所有者のAuth Adminパスワード再設定を各1回、計2件実施。旧passwordへの復元はしていない。両sessionは失効済み。一時branch設定17件は作成ID限定削除、branch残存0/総107設定のmetadata hashはbaseline一致。Deployment API404・公開URL404。作成業務データ0/一時設定・session・未精算予約の残存0件。会計16件・receipt・永続claimと停止済みの必要SQLは意図して保持する。
+
+検証制御の3点（SQL guardのドル引用、再認証後ボタン待機、所有者限定SELECT RPC2件の通信許可）を同一Preview内で修正。対象RPCが書込なし・所有者限定であることを定義から確認し、その他POST/SCOUT操作はブロック維持。修正前の対象機能にexecute POSTはなく、有料再送は0。アプリ候補SHAは変更していない。ローカルowned harnessの一時inspector接続は閉鎖確認済み。
+
+主journalの中断時cleanup欄runtimeSql=unchanged / providerRevocation=requiredは処理途中の記録であり、確定状態はroot artifacts/pr3000-text-paid-{db,platform,final}-postcheck-20261202.jsonとsummary-20261202.jsonで補完する。原journalを書き換えて証拠履歴を隠さない。
+
+### 最新進捗と次の最小工程
+
+候補36／正式開発33（text32＋image1）／対象外保留3。入力実証28/33、一般hostの実AI技術経路12/32、正式完成0/33。今回のローカル報告更新のみで#3000のHEAD/Draftを維持し、文書だけのpush/CI反復をしない。#2895凍結、#2999保持。本番/main/新規PR/新規基盤操作なし。
+
+次は共通安全経路を再試験せず、**消去前に品質を独立判定して判定理由だけ保存する手順**と、機能固有の既知正解/誤検出条件を先に確定する。人物・時系列・校正は陽性例を含める。意味判定基準は、カルテ＝原文にない設定を捏造しない、作品分析＝根拠と改善案の対応、人物＝同一人物の矛盾、時系列＝二引用の時間関係、宣伝/タイトル＝内容を変えない、仮想読者＝主観と事実の分離、公開準備＝未確認の公開事実を断定しない、執筆支援＝意味/文体の保持、校正＝問題箇所と修正理由、サムネイル＝許可素材/テンプレートとの整合、検索＝意図と許可候補の整合。基準に照らした実回答の判定は今回未実施であり、手順記載を品質PASSへ加算しない。
+
+既存回答が消去済みのため、今回の品質不足だけを後から無課金で合格にすることはできない。次の有料操作は品質判定手順・適格入力・対象一覧・回数・合算最大料金・復元方法を確定した後の別承認とする。今回は追加生成しない。Free3/コメント2/検索候補の送信同意、管理者9の正式認証、読者4/読者層成功入力/Premium/画像は個別の不足条件として維持し、管理者探索や既知不存在調査を再開しない。
+
+## 2026-12-01以前の実証記録（履歴保持）
 
 基準：Draft #3000 / `964056a9d685a61a60c241bd2e453efae6d43e10`。第4回代表限定実証は再試験せず固定する。候補36、正式開発33＝テキスト32＋画像1、保留3（翻訳・音声・盗作補助）。一般Gate AはNO-GO。
+
+## 今回の非課金Staging実証：作者・読者PASS、管理者9は独立保留
+
+実証候補 `aaf9dadc5fe3e29f965435943ed0b2def7631c6b`。予算接続コミット `af5aa7d3df2a65a61d17b179cd5dd8515d80fec9`、既存E2Eの非同期応答競合を解消した検証側コミット `aaf9dadc5fe3e29f965435943ed0b2def7631c6b` を同じDraft PRへpush済み。アプリの認証処理は変更していない。
+
+- 候補必須CI [46669254096](https://github.com/bingohooah888-ai/novelrise/actions/runs/46669254096)、CodeQL [46669254063](https://github.com/bingohooah888-ai/novelrise/actions/runs/46669254063)、WebKit [46669254189](https://github.com/bingohooah888-ai/novelrise/actions/runs/46669254189) は全PASS。予算の新規局所2件、修正したdesktop E2E 1件のみを手動確認し、過去合格済み試験は手動再実行していない。使い捨てCI PostgreSQLで338886260の超過capによる予約拒否もPASS。
+- 保護Preview **1回**：`dpl_BWcijP5BTTt2jfCY7sv5jtEVFqw8`、`https://novelrise-4z9dktmri-ranobe1.vercel.app`（削除済み）。READY・SHA一致・指定Staging・未認証302・実Chrome接続・関数90秒を確認してからSQL/Authへ進んだ。通常AI4設定false、DB STOP/4予算0、旧trial scope NULL、Provider資格なし。
+- private-session既存案だけを一時適用。anon/authenticatedにEXECUTEなし、service_roleだけに許可、private schemaをauthenticatedから隠蔽。通常reserve/claim案は未適用。運営テスト属性確認済みの作品5991/6041所有者は既存session0のため、承認範囲内で正式Auth Admin再設定を各1回実施。パスワード/JWTはプロセス内だけで保持し、保存していない。旧パスワードへは復元しておらず、資格変更2件を報告する。
+
+| 新host固有の実環境確認 | 判定 | 実測・境界 |
+| --- | --- | --- |
+| 作者 writing-assistant | PASS | 実JWT・正式Reader・本人5991/8151・HTTP200・source hash・正式画面への入力確認表示。クリック→表示7341ms |
+| 作者拒否・入力消去 | PASS | 別作者6041/8201とFreeのanalytics-copilotは503でsourceなし（403と読み替えない）。STOP実行404 AI_DISABLED。対象変更、別アカウント変更、pagehide、実BFCache persisted=trueの元document復元で古い入力を消去 |
+| 読者 discovery-assistant | PASS | 別テスト作者の実JWT・正式中立検索Reader・HTTP200/source hash・正式画面。クリック→表示4737ms。STOP実行404、ログアウト時消去 |
+| 読者→管理者機能 | 対象設定で拒否 | 403/sourceなし。今回policyの機能除外による拒否であり、正式管理者role境界の新規実証とは扱わない |
+| 管理者9 | 未実証・独立保留 | 指定11/29 Deployment/HEADに対応するローカル記録から正式管理者ID/認証経路を特定できなかった。作者を推測登録せずallowlist変更0件。旧管理者200/非管理者403の既存証拠を維持 |
+
+共通経路を機能ごとに反復しない方針に従い、既存27入力と32契約の局所証拠に対して、今回の正の新host prepare実測は**作者・読者の代表2機能**だけ。全27機能の新host入力を個別実証済みとは加算しない。既存入力28/33、正式AI0/33を維持する。追加生成・計数・資格発行・業務データ作成/プラン変更は0件。
+
+後処理はスクリプトの非対話DELETE確認拒否と一時的なjournal書込エラーで中断したが、既知IDだけをCLIの正式対話確認で削除し、独立read-only postcheckで復旧完了。確認省略フラグは未使用。両session0件、observer/function/schema不存在、branch設定0件、既存107設定のmetadata fingerprint一致、Deployment API404/公開URL404、会計4件/receipt/claim・対象作品/話/profile fingerprint一致、予約0を確認。今回作成の検証行0、残存0。SQLロールバックによる会計削除なし。
+
+費用：新規モデル料/計数/購入0。Vercel保護Preview1回は既存承認範囲。billing APIの最新返却期間は11/30 08Z–12/1 08Z、team全体BilledCost $0.220369181217 / EffectiveCost $0.887035847883で、今回14Z以降のPreviewは未集計。これは今回の追加請求額ではなく、今回の最終Preview費用・クレジット相殺額・円建て請求は未確定。追加購入/有料オプションなし。
+
+証拠はrepositoryルート `artifacts/pr3000-text-input-live-20261201.json` と、後処理の確定記録 `artifacts/pr3000-text-input-postcheck-20261201.json`。前者の中断時cleanup=falseを後者で解消した。本文・raw回答・JWT・秘密値は含まない。
+
+以下の前回記録は履歴として保持し、今回の上記結果で前提不足2件を解消した。実証後の本一覧はローカル更新とし、実証済み候補SHAを変更する文書だけのpush/CI反復は行わない。
 
 ## 直前回の非課金Staging記録：前提不足でPreview前に停止
 
@@ -40,38 +255,38 @@
 
 | 機能 | 固有の認可・入力・回答条件 | 既存入力 | 今回の証拠／固有残条件 | 今回の新host Staging |
 | --- | --- | --- | --- | --- |
-| work-analysis | 本人の選択話、引用と観察候補 | PASS | 局所。実作品の改善候補品質 | 未実証：observer・実JWTなし |
-| novel-bible | 本人1話、人物/設定の出典付き候補、確定保存しない | PASS | 局所。カルテ品質・採用との分離 | 未実証：observer・実JWTなし |
-| character-consistency | 本人選択話、2引用の不整合候補 | PASS | 局所。人物同一性・誤検出 | 未実証：observer・実JWTなし |
-| timeline-foreshadowing | 本人選択話、時系列/伏線の2引用 | PASS | 局所。未回収の断定防止 | 未実証：observer・実JWTなし |
-| writing-assistant | 本人1話、引用と差分案 | PASS | 局所。文体/意味保持、無断上書きなし | 未実証：observer・実JWTなし |
-| prepublish-check | 本人1話、引用付き校正候補、公開自動阻止なし | PASS | 第4回架空入力・実AI全経路PASSを保持。実作品入力/品質は別途必要 | 未実証：observer・実JWTなし |
-| promotion-assistant | 本人選択話、用途別長さ制限・出典付き文案 | PASS | 局所。用途別品質 | 未実証：observer・実JWTなし |
-| analytics-copilot | 本人・Standard/Premium・公開話・正式露出集計と仮説の分離 | PASS | 新hostでFree拒否/Standard・Premium準備を合成確認。実Premium未実証 | 未実証：observer・実JWTなし |
-| reader-dropoff-analysis | 本人・Standard/Premium・第1話、正式第1→2話集計 | PASS | 局所。原因/全話継続率と混同しない | 未実証：observer・実JWTなし |
-| target-reader-analysis | 本人・Standard/Premium・正式cohort RPC・標本抑制 | 未実証 | 既存小標本抑制は維持。適格2群の成功入力不足 | 保留：既知データ不足＋共通前提未成立 |
-| virtual-beta-reader | 本人選択話、3観点の出典付き仮想感想 | PASS | 局所。実読者反応と混同しない | 未実証：observer・実JWTなし |
-| thumbnail-coordinator | 本人・正式テンプレート/素材・テーマ、テキスト素材候補 | PASS | 局所。画像生成とは別。URL捏造/無断生成なし | 未実証：observer・実JWTなし |
-| title-synopsis-ab | 本人の現メタデータ、タイトル/あらすじ案 | PASS | 新host→実Reader/validator→PC/モバイル表示/消去PASS | 未実証：observer・実JWTなし |
-| comment-summary | 本人公開作品・正式feedの公開コメント、ID/引用照合 | PASS | 局所。以前のBFCache条件留保を維持。要約品質 | 未実証：observer・実JWTなし |
-| comment-reply-assistant | 本人公開作品・他者コメント・can_moderate、返信下書き | PASS | 局所。以前のBFCache条件留保を維持。自動送信なし | 未実証：observer・実JWTなし |
-| author-growth-report | 本人・Standard/Premium・正式時系列、期間総数の重複加算禁止 | PASS | 局所。実Premium・観察品質 | 未実証：observer・実JWTなし |
-| publishing-preparation | 本人選択話、出典付き構成要素 | PASS | 局所。構成品質。外部出版なし | 未実証：observer・実JWTなし |
-| natural-search-ai | 実認証・正式中立検索/メタデータ/非表示除外、公開一般作品のみ | PASS | 局所。私的情報を送らず根拠付き検索 | 未実証：observer・実JWTなし |
-| discovery-assistant | 実認証・公開一般メタデータのみ、既存順位を維持 | PASS | 新host→実Reader/validator→PC/モバイル表示/消去PASS | 未実証：observer・実JWTなし |
-| who-is-this-character | 本人既読・公開一般作品・正式人物feed・原文中の人物名 | 未実証 | 固有合成証拠を再利用。副作用のない既読/人物参照データが不足 | 保留：既知データ不足＋共通前提未成立 |
-| spoiler-safe-recap | 本人正式既読・選択話だけ、原文引用 | 未実証 | 正式認証・適格既読データ | 保留：既知データ不足＋共通前提未成立 |
-| spoiler-safe-glossary | 本人既読・原文由来用語、未読情報を除外 | 未実証 | 正式既読・人物/用語出典の実照合 | 保留：既知データ不足＋共通前提未成立 |
-| spoiler-comment-detection | 最高既読・公開済み未読後続話・非非表示/非ネタバレコメント | 未実証 | 予約話不可。完全な正式履歴・feed・原文が揃う安全な経路 | 保留：既知データ不足＋共通前提未成立 |
-| report-triage | 正式管理者・通報集計、自動処分なし | PASS | 局所。集計解釈と候補品質 | 未実証：observer・実JWT・既存管理者許可なし |
-| abuse-analysis | 正式管理者・信号集計、不正断定/制裁なし | PASS | 局所。事実/仮説の分離 | 未実証：observer・実JWT・既存管理者許可なし |
-| classification-anomaly | 正式管理者・一般公開メタデータ・公式分類 | PASS | 局所。分類変更せず引用付き候補 | 未実証：observer・実JWT・既存管理者許可なし |
-| official-faq-assistant | 正式管理者・同梱正式help、節/引用照合 | PASS | 新host→実Reader/validator→PC/モバイル表示/消去PASS | 未実証：observer・実JWT・既存管理者許可なし |
-| comment-moderation | 正式管理者・正式feed権限・公開コメント・確認済み抜粋/hash | PASS | 局所。削除/処分なし、候補品質 | 未実証：observer・実JWT・既存管理者許可なし |
-| policy-risk-review | 正式管理者・一般公開話・確認済み範囲/hash・正式規約 | PASS | 局所。違反の最終確定なし | 未実証：observer・実JWT・既存管理者許可なし |
-| inquiry-assistant | 正式管理者・対象状態/カテゴリ・確認済み抜粋/hash、機密依頼を除外 | PASS | 局所。全文を送らず返信下書きだけ | 未実証：observer・実JWT・既存管理者許可なし |
-| error-log-summary | 正式管理者・期間/サービス別件数だけ、rawログなし | PASS | 局所。原因を推測で確定しない | 未実証：observer・実JWT・既存管理者許可なし |
-| kpi-anomaly | 正式管理者・正式期間集計、個別ユーザーなし | PASS | 局所。異常と因果を区別 | 未実証：observer・実JWT・既存管理者許可なし |
+| work-analysis | 本人の選択話、引用と観察候補 | PASS | 局所。実作品の改善候補品質 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| novel-bible | 本人1話、人物/設定の出典付き候補、確定保存しない | PASS | 局所。カルテ品質・採用との分離 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| character-consistency | 本人選択話、2引用の不整合候補 | PASS | 局所。人物同一性・誤検出 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| timeline-foreshadowing | 本人選択話、時系列/伏線の2引用 | PASS | 局所。未回収の断定防止 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| writing-assistant | 本人1話、引用と差分案 | PASS | 局所。文体/意味保持、無断上書きなし | PASS：実JWT/200/hash/本人・拒否/対象変更・認証変更・実BFCache消去7341ms |
+| prepublish-check | 本人1話、引用付き校正候補、公開自動阻止なし | PASS | 第4回架空入力・実AI全経路PASSを保持。実作品入力/品質は別途必要 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| promotion-assistant | 本人選択話、用途別長さ制限・出典付き文案 | PASS | 局所。用途別品質 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| analytics-copilot | 本人・Standard/Premium・公開話・正式露出集計と仮説の分離 | PASS | 新hostでFree拒否/Standard・Premium準備を合成確認。実Premium未実証 | Free拒否503/sourceなし。Standard/Premium成功入力は未実証 |
+| reader-dropoff-analysis | 本人・Standard/Premium・第1話、正式第1→2話集計 | PASS | 局所。原因/全話継続率と混同しない | 共通作者境界PASS、Freeのため当該機能の成功入力は未実証 |
+| target-reader-analysis | 本人・Standard/Premium・正式cohort RPC・標本抑制 | 未実証 | 既存小標本抑制は維持。適格2群の成功入力不足 | 保留：既知の固有データ不足。observer/読者認証の共通不足は解消 |
+| virtual-beta-reader | 本人選択話、3観点の出典付き仮想感想 | PASS | 局所。実読者反応と混同しない | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| thumbnail-coordinator | 本人・正式テンプレート/素材・テーマ、テキスト素材候補 | PASS | 局所。画像生成とは別。URL捏造/無断生成なし | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| title-synopsis-ab | 本人の現メタデータ、タイトル/あらすじ案 | PASS | 新host→実Reader/validator→PC/モバイル表示/消去PASS | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| comment-summary | 本人公開作品・正式feedの公開コメント、ID/引用照合 | PASS | 局所。以前のBFCache条件留保を維持。要約品質 | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| comment-reply-assistant | 本人公開作品・他者コメント・can_moderate、返信下書き | PASS | 局所。以前のBFCache条件留保を維持。自動送信なし | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| author-growth-report | 本人・Standard/Premium・正式時系列、期間総数の重複加算禁止 | PASS | 局所。実Premium・観察品質 | 共通作者境界PASS、Freeのため当該機能の成功入力は未実証 |
+| publishing-preparation | 本人選択話、出典付き構成要素 | PASS | 局所。構成品質。外部出版なし | 共通作者境界PASS、当該機能の新host個別実測は未実施 |
+| natural-search-ai | 実認証・正式中立検索/メタデータ/非表示除外、公開一般作品のみ | PASS | 局所。私的情報を送らず根拠付き検索 | 共通公開検索Reader・読者認証境界PASS、当該機能の新host個別実測は未実施 |
+| discovery-assistant | 実認証・公開一般メタデータのみ、既存順位を維持 | PASS | 新host→実Reader/validator→PC/モバイル表示/消去PASS | PASS：実JWT/200/hash/STOP拒否/正式画面/ログアウト消去4737ms |
+| who-is-this-character | 本人既読・公開一般作品・正式人物feed・原文中の人物名 | 未実証 | 固有合成証拠を再利用。副作用のない既読/人物参照データが不足 | 保留：既知の固有データ不足。observer/読者認証の共通不足は解消 |
+| spoiler-safe-recap | 本人正式既読・選択話だけ、原文引用 | 未実証 | 正式認証・適格既読データ | 保留：既知の固有データ不足。observer/読者認証の共通不足は解消 |
+| spoiler-safe-glossary | 本人既読・原文由来用語、未読情報を除外 | 未実証 | 正式既読・人物/用語出典の実照合 | 保留：既知の固有データ不足。observer/読者認証の共通不足は解消 |
+| spoiler-comment-detection | 最高既読・公開済み未読後続話・非非表示/非ネタバレコメント | 未実証 | 予約話不可。完全な正式履歴・feed・原文が揃う安全な経路 | 保留：既知の固有データ不足。observer/読者認証の共通不足は解消 |
+| report-triage | 正式管理者・通報集計、自動処分なし | PASS | 局所。集計解釈と候補品質 | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| abuse-analysis | 正式管理者・信号集計、不正断定/制裁なし | PASS | 局所。事実/仮説の分離 | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| classification-anomaly | 正式管理者・一般公開メタデータ・公式分類 | PASS | 局所。分類変更せず引用付き候補 | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| official-faq-assistant | 正式管理者・同梱正式help、節/引用照合 | PASS | 新host→実Reader/validator→PC/モバイル表示/消去PASS | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| comment-moderation | 正式管理者・正式feed権限・公開コメント・確認済み抜粋/hash | PASS | 局所。削除/処分なし、候補品質 | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| policy-risk-review | 正式管理者・一般公開話・確認済み範囲/hash・正式規約 | PASS | 局所。違反の最終確定なし | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| inquiry-assistant | 正式管理者・対象状態/カテゴリ・確認済み抜粋/hash、機密依頼を除外 | PASS | 局所。全文を送らず返信下書きだけ | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| error-log-summary | 正式管理者・期間/サービス別件数だけ、rawログなし | PASS | 局所。原因を推測で確定しない | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
+| kpi-anomaly | 正式管理者・正式期間集計、個別ユーザーなし | PASS | 局所。異常と因果を区別 | 保留：正式管理者ID・既存認証経路を指定記録から特定できず |
 
 ## データ・認証・プランと復元条件
 
@@ -91,23 +306,23 @@
 
 | 要件 | 実装/既存証拠/今回局所確認 | 未実証 |
 | --- | --- | --- |
-| 意図しない実行防止 | 代表限定実証、新host既定OFF・期限付き対象設定・明示操作・準備/実行分離 | 一般hostの実環境結線 |
-| 予算超過防止 | 原子的予約の既存証拠を再利用、全250円予約、最大入力922000/出力4096、固定モデル/価格期限 | バッチ合算USD予算と既存1ドル制限の整合。内部円予約≠円請求保証 |
+| 意図しない実行防止 | 代表限定実証、新host既定OFF・期限付き対象設定・明示操作・準備/実行分離。今回作者/読者のSTOP実行404を実環境確認 | 一般hostの有料有効化と各機能の成功回答 |
+| 予算超過防止 | 既存原子的予約、250円全額予約、固定model/上限/価格。$0.90上限式・送信前4cap確認・CI用DBの超過cap拒否PASS。今回実DBはSTOP/0 | 一般host用reserve/claim差分の実Staging適用・正の予算実証。内部円予約≠円請求保証 |
 | 重複防止 | operation hash・永続claim・正式RPC、重複を送信前拒否、retry/fallbackなし | 一般host実DB |
-| 不正アクセス防止 | 本人/既読/管理者/プランReaderを再利用。偽actor/モデル/料金を拒否 | 残5入力・実Premium・一般host実JWT |
-| 機密残存防止 | 本文/prompt/JWT/raw回答は永続保存せず、receiptはmetadata。新UIの消去と実BFCache局所PASS | 実作品による新host画面 |
-| 競合/切断/時間切れ | 通常claim原子性、有限段階期限、切断非依存精算、未知結果は予約保持 | 複雑な入力/実Stagingの遅延余裕 |
-| STOP時拒否 | 通常STOP/予算0と送信直前照合、無資格の実行拒否 | 一般host実環境の限定有効化/停止 |
+| 不正アクセス防止 | 本人/既読/管理者/プランReaderを再利用。今回作者/読者実JWT/正式Readerの200、別作者/Free拒否、private observer権限確認PASS | 残5入力・実Premium・正式管理者9の新host |
+| 機密残存防止 | 本文/prompt/JWT/raw回答は永続保存せずreceiptはmetadata。今回実画面で対象/認証変更・ログアウト・pagehide・実BFCache消去、session0を確認 | 新一般hostの実AI結果表示後消去は有料段階。既存代表の結果消去証拠は保持 |
+| 競合/切断/時間切れ | 通常claim原子性、有限段階期限、切断非依存精算、未知結果は予約保持。今回prepare表示作者7341ms/読者4737ms、Vercel90秒確認 | 一般host実Providerを含む全段階時間、複雑な入力の余裕 |
+| STOP時拒否 | 通常STOP/予算0、scope NULLを維持し、今回新host作者/読者の実行404 AI_DISABLEDを確認 | 有料有効化後の一般host送信直前境界。局所/代表証拠は再利用 |
 | 障害時安全停止 | 不正回答/失効/監査中の所有者喪失/精算拒否では非配信。一回限り精算・未知結果の返金なし | 全機能固有の実環境失敗条件 |
 
 ## 進捗・費用・最短順序
 
 - Staging入力28/33＝テキスト27/32＋画像準備1。正式AI完成0/33。既存26機能・架空入力の代表実AI成功1件を再試験せず維持。共通安全試験を32回繰り返さない。
-- 会計4件すべて精算済み・未精算予約0を引き継ぐ。第4回$0.0007858は当初集計未確定だったが、今回12月合計と一致（上記参照）。個別確定請求/JPYは未確認。確認目的の追加生成なし。今回の実AI/購入/Preview/実DB/資格/設定変更0件、新規API費用0。候補CIは既存枠、請求額の新規照合は未実施。
+- 会計4件すべて精算済み・未精算予約0を維持。既存生成の公式集計照合は前回結果を再利用し、再確認目的の生成なし。今回実AI/購入/Provider資格発行0件、Preview1件、private observer一時適用/rollback、Authパスワード再設定各1回とsession失効、branch設定16件作成/削除。業務データ作成/plan変更0件。新規モデル料金0、Preview最終額は集計待ち。
 - 候補CI → 一般hostの差分だけの非課金Staging確認/実遅延 → 機能固有の実入力/回答/品質を群単位で実証。15秒dispatch余裕が不足する群だけ止め、他群を停止しない。
 - 32×$0.52＝最大$16.64の無条件承認は求めない。既存残高/1ドル制限に合わせ、逐次実行・既知usage精算・不明予約保持・合算費用の条件を先に確定する。
 
-### 旧一括承認案（承認済み、Previewは未使用）
+### 旧一括承認案（履歴、今回Preview1回を使用・削除済み）
 
 > #3000新候補CI合格後、当該SHAの保護Preview1回を既存クレジット内で承認する。通常AI停止4設定・予算0・scope無効を維持し、Provider資格を発行しない。新hostの入力専用設定だけを対象ブランチへ適用する。既存運営テスト認証を再利用し、利用不可なら不足条件をまとめ、無断再設定しない。READY・SHA・Staging分離・保護・実ブラウザ成立を先に確認する。現在の必要SQL/権限の差分だけread-only確認し、再適用・業務データ作成・プラン変更をしない。既存データで成立する作者/読者/管理者3群の新host固有の認可・source hash・STOP下prepare・拒否・消去・実遅延をまとめて確認する。既存26入力と代表有料試験は再試験しない。不存在の既知範囲を再調査しない。不足する読者4・読者層分析・Premiumは独立保留し、必要データ/副作用/復元条件をまとめる。終了時セッション失効・一時設定復元・Preview削除・API/公開URL404・4会計と業務データ不変を確認する。実AI・計数API・資格発行・追加購入・実DB変更・本番・main統合は禁止。
 ## 次回の有料群：機能固有条件と合算予算の条件付き算定
@@ -130,16 +345,16 @@ prepublish-checkは残る実作品入力/品質だけを対象とし、固定架
 - 既知失敗のvalidator拒否でも既知usageを精算して費用に含める。不明結果は250円全額を保持し、次を実行しない。計数API/retry/fallbackなし。27機能すべて完了する保証ではなく、予算不足時は未完了のまま終了する。
 - 新規の純算術確認は `artifacts/pr3000-text-batch-budget-20261201.mjs/.json` に保存。現候補のsource hash、16端点確認、予算式はPASS。外部実行/実DB試験なし。実行時の契約/価格/残高が既存証拠と不一致ならこの案は使用しない。
 
-### 次の一括承認用指示文案（追加例外。未実行）
+### 次の一括承認案（未承認・未実行）
 
-> #3000、HEAD1258d02a1e65f46eb227f403251fe077683eea1aを維持する。既存未使用の保護Preview1回承認を再利用し、次の追加例外を条件付きで承認する。Staging wmlzjgvxgoyrovdhbqbgだけとする。現在不存在のprivate-session observer案の一時適用/rollbackと、有料段階に必要な既存prelimited reserve/claim案の最小差分適用を許可する。旧reserve定義/owner/ACL・既存4会計/receipt/claimを先に記録し、履歴があるため空台帳専用rollbackは実行しない。正常起動をDB・Auth変更より先に確認する。運営テスト属性確認済みの作品5991所有者と6041所有者について、既存認証が使えなければ正式Auth Admin再設定を各最大1回許可する。新規アカウントは作らない。旧パスワードへの復元は保証せず変更を報告し、新資格はプロセス内だけに保持、終了時に試験sessionを失効する。
+> Draft PR #3000、実証候補HEAD aaf9dadc5fe3e29f965435943ed0b2def7631c6bを使用し、既存代表試験・今回の作者/読者非課金共通実証を再試験せず再利用する。Staging wmlzjgvxgoyrovdhbqbgだけで、既存入力証拠のある最大27テキスト機能のうち、認証・本人/管理者・プラン・適格データ・送信同意・引用/範囲/hashを満たす機能を各最大1生成、逐次で検証する。管理者ID/正式認証経路が不明な9機能、適格データ/プラン不足は独立保留し、推測昇格や不存在の再調査はしない。対象作品5991/話8151、比較用6041/8201など既存の運営テストデータのみを優先し、実ユーザー本文・個人情報・秘密を送信しない。読者4・読者層成功入力・画像・Premium固有条件は除外する。
 >
-> 作品5991所有テスト作者1名だけを対象branch Previewの一時管理者allowlistへ加え、終了時に解除することを許可する。DB上の役割/本番/共通Previewは変更しない。必要な場合の同作者の一時Standard化・完全復元、およびコメント3機能に必要な不足データ（作品6041所有テスト作者から5991への架空コメント最大2件と架空通報最大1件）の作成/ID限定削除を承認する。過去に成功した安全手順だけを再利用する。既存適格データが既知に使える場合は作らない。専用マーカー/対象IDを直ちに記録する。scout_comment_refresh_reader_badges と scout_badge_track_author_comment の2triggerだけ、元定義/有効状態を確認し、短いlock_timeout/statement_timeoutの単一transaction内で停止・コミット前に復元確認する限定例外とする。不成立ならROLLBACKする。その他のtrigger/RLS・SCOUT/XP/ポイント/バッジ/フォロー・外部通知への変更は禁止。読者4・読者層分析の大量集計・Premium固有不足は保留し、再探索しない。
+> 必要最小の既存prelimited reserve/claim差分（今回のcap上限ガード含む）とprivate-session observerを適用する。既存定義・owner/ACL・会計4件を保全し、会計のあるSQL全体rollback/台帳削除は禁止する。1件250000000microJPY全額予約、user/global day/month4capいずれも338886259microJPY、固定モデルgpt-5.6-luna・入力922000/出力4096上限・既存固定料金下限を使用する。モデル合算上限$0.90（1件保守的hold$0.515211、過去分含むcap制約）、内部予約と円建て請求は区別する。最大60分かつUTC/JST日境界前に終了し、同一期間内の原子的予約を使用する。27件完遂は保証せず、次の最大額を確実に予約できなければ送信前停止する。未知結果は250円予約を保持して全体STOP、計数/retry/fallback/追加購入は禁止する。
 >
-> 同一Preview1回で非課金確認から条件付き有料段階へ移るため、このPreviewに限り配備時からNOVELIGHT_AI_ENABLED/REVIEW_ENABLED/ADMIN_PREVIEW_ENABLEDを有効にする例外を明示承認する。初期DB runtimeはSTOP/全予算0、旧trial scope NULLを維持する。旧経路のNOVELIGHT_AI_MODEL_TRIAL_ENABLED、NOVELIGHT_AI_EXTERNAL_PROCESSING_APPROVED、NOVELIGHT_AI_020705_ONE_SHOT_ENABLEDはfalseに固定し、他環境/他経路はSTOPとする。専用projectに試験資格最大1件（Models Read・Responses Write・他None・最短1日期限）を発行し、秘密を表示/保存/ログ/転送せず対象branch Secretへ直接格納、終了時失効する。資格発行直前の正式確認は遵守する。配備に必要なので資格格納は配備前、Auth再設定はREADY後とする。追加購入/自動補充/Default資格流用は禁止する。
+> 既存専用OpenAI project・残高・$1強制制限・自動補充OFFを維持する。専用最小権限資格1件の正式確認後発行・対象branchへの安全な直接格納・終了時失効、既存クレジット内の保護Preview1回、当該Previewだけの通常AI/REVIEW設定有効化を承認する。他環境・他経路・旧trial scopeは停止。管理者機能は正式管理者を特定できた場合だけADMIN_PREVIEW/対象allowlistを同branchに限定し、特定不能なら設定せず保留する。予算設定は初期STOP/0、READY・SHA・分離・保護・ブラウザ成立後に必要条件を満たした対象だけ一時実行可能にする。既存認証不可の場合に限り作品5991/6041所有テスト作者を各最大1回正式Auth Admin再設定し、資格をプロセス内のみで扱う。今回既に消費した2回とは別の追加承認であり、旧資格の復元は主張しない。
 >
-> READY・SHA・分離・保護・実ブラウザ・認可・source hash・STOP下の実行拒否・画面消去・実遅延を3群で非課金確認し、一般hostの前提がすべて成立した場合だけ有料段階へ進む。未成立なら生成せず後片付けする。上記27機能のうち固有入力が適格なものだけ各最大1生成、固定model/上限922000・4096、1件250円全額予約、4つの原子的cap338886259microJPY、合算最大$0.90、60分以内かつUTC/JSTの日境界前に限定する。Provider1ドル強制制限は変更しない。既存会計を含めた予算条件を満たす場合だけ予約する。各機能で最初に取得した新操作IDを実行前に固定・記録し、別IDで再実行しない。terminal receipt・正式精算・validator・正式表示/消去を確認して次へ進む。代表固定架空入力の再試験、計数API、retry/fallback、結果不明時の返金は禁止する。予約拒否/未知結果/期限超過/不一致ではSTOPし、完了件数のために上限を変えない。
+> 本承認では業務データ作成・一時Standard化・管理者への新規昇格・trigger変更は行わない。したがってFreeの分析3機能と適格コメントが不足する機能は、過去入力PASSを維持したまま有料成功経路は保留する。別途これらを解消する必要がある場合は、既存成功手順に基づく対象・副作用防止・ID限定削除/完全復元をまとめて一括承認にする。
 >
-> 成功失敗を問わずruntime STOP/全予算0、旧scope NULL、専用資格/session失効、一時管理者/plan/2trigger/作成ID限定データの原状復帰、branch設定復元、Preview削除・API/公開URL404、既存4会計・業務データ/XP/バッジ不変、新会計/receipt/永続claim保持を確認する。会計に必要なSQL定義は安全停止で保持し、履歴を消すrollbackはしない。#2895凍結、#2999保持、#3000 Draft、一般Gate A NO-GO、本番/main統合/新規基盤/新規PRは禁止する。
+> source hash/新操作IDを各機能の最初のprepareで固定し、認可・送信直前STOP・terminal receipt・正式精算・実validator・正式表示/消去・請求照合を機能固有条件だけ確認する。代表架空入力の再生成や共通安全試験の反復はしない。終了時STOP/予算0/scope無効、資格/session失効、対象branch設定/一時allowlist復元、Preview削除とAPI/公開URL404、既存4会計/claim/業務データ不変、新会計/receipt/永続claim保持を確認する。会計に必要なSQLは安全停止状態で保持する。#2895凍結、#2999保持、#3000 Draft、一般Gate A NO-GO。本番・main統合・新規基盤・新規PR・追加購入は禁止。
 
-この追加例外を承認しない場合、現行の禁止条件内では3群の実JWT成功経路を進められない。Preview・資格・SQLを無駄に消費せず停止を維持する。
+この次工程は今回実施していない。現在は作者16/読者2の対象設定だけを使用した非課金実証までであり、プラン/コメント/管理者条件を満たす最大27件の準備完了とは主張しない。一般hostによる新規有料POSTは0件。

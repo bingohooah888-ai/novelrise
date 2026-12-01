@@ -69,6 +69,17 @@ export function resolveTextPolicy(env, featureKey, now = Date.now()) {
       250000000n
   )
     denied();
+  if (
+    p.sourceNovelIds !== undefined &&
+    (!Array.isArray(p.sourceNovelIds) ||
+      !p.sourceNovelIds.length ||
+      p.sourceNovelIds.length > 24 ||
+      !p.sourceNovelIds.every(
+        (id) => typeof id === 'string' && /^[1-9][0-9]{0,19}$/.test(id)
+      ) ||
+      new Set(p.sourceNovelIds).size !== p.sourceNovelIds.length)
+  )
+    denied();
   return p;
 }
 
@@ -326,6 +337,7 @@ export function createAiTextReviewHandler({
         admin: service,
         env,
         checkSession,
+        sourceNovelIds: policy.sourceNovelIds,
         now
       });
       const runtime = createExecution({
