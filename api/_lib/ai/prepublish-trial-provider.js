@@ -1,13 +1,17 @@
 // Server-only, default-OFF one-shot binding to the existing durable claim.
 // No credential, prompt or response is persisted by this module.
 import { createHash } from 'node:crypto';
+import { requireAiFeature } from './registry.js';
 export const operationHash = (actorId, operationId) =>
   createHash('sha256')
     .update(JSON.stringify({ actorId, operationId: operationId.toLowerCase() }))
     .digest('hex');
 // Server-only read of the existing reservation, not a new ledger or grant.
 // The caller supplies the existing Staging service client. Errors fail closed.
-export function createExistingClaimVerifier({ serviceClient } = {}) {
+export function createExistingClaimVerifier({
+  serviceClient,
+  trial = true
+} = {}) {
   if (
     typeof serviceClient?.from !== 'function' ||
     typeof serviceClient?.rpc !== 'function' ||
@@ -34,7 +38,9 @@ export function createExistingClaimVerifier({ serviceClient } = {}) {
         ) &&
         r.actor_id === s.actorId &&
         r.request_hash === s.requestHash &&
-        Number(r.work_id) === s.workId &&
+        (r.work_id === null || r.work_id === undefined
+          ? null
+          : Number(r.work_id)) === s.workId &&
         r.feature_key === s.featureKey &&
         r.status === 'reserved' &&
         r.dispatch_claimed === true &&
@@ -42,6 +48,26 @@ export function createExistingClaimVerifier({ serviceClient } = {}) {
         ceiling > 0 &&
         ceiling <= s.capMicros;
       if (!matches) return false;
+      if (!trial) {
+        const settings = await serviceClient
+          .from('novelight_ai_runtime_settings')
+          .select(
+            'enabled,user_day_cap_micros,user_month_cap_micros,global_day_cap_micros,global_month_cap_micros'
+          )
+          .eq('singleton', 1)
+          .abortSignal(globalThis.AbortSignal.timeout(3000))
+          .maybeSingle();
+        return (
+          !settings.error &&
+          settings.data?.enabled === true &&
+          [
+            'user_day_cap_micros',
+            'user_month_cap_micros',
+            'global_day_cap_micros',
+            'global_month_cap_micros'
+          ].every((k) => Number(settings.data[k]) > 0)
+        );
+      }
       let timer;
       try {
         // Recheck the dedicated STOP/expiry after reading the consumed claim.
@@ -79,6 +105,25 @@ export function createBoundTrialProvider({
   verifyClaim,
   now = Date.now
 } = {}) {
+  return createBoundProvider(
+    { enabled, executionApproved, scope, provider, verifyClaim, now },
+    true
+  );
+}
+export function createBoundTextProvider(options = {}) {
+  return createBoundProvider(options, false);
+}
+function createBoundProvider(
+  {
+    enabled = false,
+    executionApproved = false,
+    scope,
+    provider,
+    verifyClaim,
+    now = Date.now
+  },
+  trial
+) {
   const deny = () => {
     throw Error('AI_TRIAL_SCOPE_DENIED');
   };
@@ -94,13 +139,19 @@ export function createBoundTrialProvider({
     ) ||
     !/^[a-f0-9]{8}-[0-9a-f]{4}-4/i.test(s.operationId) ||
     !/^[a-f0-9]{64}$/.test(s.promptHash || '') ||
-    !Number.isSafeInteger(s.workId) ||
-    s.workId < 1 ||
+    (!(
+      s.workId === null &&
+      !trial &&
+      requireAiFeature(s.featureKey).audience !== 'author'
+    ) &&
+      (!Number.isSafeInteger(s.workId) || s.workId < 1)) ||
     !/^[a-f0-9]{40}$/.test(s.sha || '') ||
     s.sha !== s.runtimeSha ||
     !/^novelrise-[a-z0-9-]+\.vercel\.app$/.test(s.previewHost || '') ||
     s.staging !== 'wmlzjgvxgoyrovdhbqbg' ||
-    s.featureKey !== 'prepublish-check' ||
+    (trial
+      ? s.featureKey !== 'prepublish-check'
+      : requireAiFeature(s.featureKey).key === 'art-generation') ||
     s.model !== 'gpt-5.6-luna' ||
     !Number.isSafeInteger(s.capMicros) ||
     s.capMicros < 1 ||

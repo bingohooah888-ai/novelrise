@@ -39,6 +39,14 @@ const FEATURES = Object.freeze({
   'error-log-summary': ['incident', 'observed_incident_counts'],
   'kpi-anomaly': ['kpi', 'kpi_change_review']
 });
+export const AI_TEXT_CONTRACTS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(FEATURES).map(([key, [reader, kind]]) => [
+      key,
+      Object.freeze({ reader, kind })
+    ])
+  )
+);
 
 function invalid() {
   throw new Error('AI_OFFLINE_HANDOFF_UNAVAILABLE');
@@ -149,7 +157,10 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
       const timing = execution.timing;
       const absolute = timing?.absoluteDeadlineMs ?? now() + 30000;
       let deadline = timing
-        ? Math.min(absolute, now() + timing.prepareMs)
+        ? Math.min(
+            absolute,
+            timing.prepareDeadlineMs ?? now() + timing.prepareMs
+          )
         : absolute;
       const bounded = async (
         action,
@@ -185,7 +196,12 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
           invalid();
         const sourceScope = JSON.stringify(scope);
         prepared = await bounded(() => connected.prepare(pinned, auth));
-        const authorize = async () => {
+        if (
+          execution.expectedSourceHash !== undefined &&
+          prepared.requestHash !== execution.expectedSourceHash
+        )
+          invalid();
+        const authorize = async (_scope, { boundary } = {}) => {
           if (
             isCurrent() !== true ||
             execution.enabled !== true ||
@@ -197,6 +213,14 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
             true
           );
           if (JSON.stringify(fresh) !== sourceScope) return false;
+          // These real Readers reload authorization, plan and canonical input
+          // inside review and compare requestHash. Do not load the same source
+          // twice within delivery. No result from reserve/claim is reused.
+          if (
+            boundary === 'delivery' &&
+            execution.reviewReauthorizesSource === true
+          )
+            return isCurrent() === true;
           const read = await bounded(
             () => connected.prepare(pinned, auth),
             true

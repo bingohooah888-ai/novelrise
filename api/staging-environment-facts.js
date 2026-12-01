@@ -86,6 +86,10 @@ export function buildStagingEnvironmentFacts(env = process.env) {
       ? env.VERCEL_GIT_COMMIT_SHA
       : null,
     vercelEnv: env.VERCEL_ENV || 'missing',
+    aiTextExecutionEnabled:
+      env.VERCEL_ENV === 'preview' &&
+      env.SUPABASE_URL === 'https://wmlzjgvxgoyrovdhbqbg.supabase.co' &&
+      env.NOVELIGHT_AI_TEXT_EXECUTION_ENABLED === 'true',
     appBaseUrl,
     supabase: {
       url: normalizeSupabaseUrl(env.SUPABASE_URL),

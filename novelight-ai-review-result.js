@@ -1320,7 +1320,7 @@
       if (disposed) return;
       disposed = true;
       authScope = null;
-      for (const cleanup of cleanups) cleanup();
+      for (const cleanup of [...cleanups]) cleanup();
       for (const form of forms) form.invalidate();
       root.replaceChildren();
       root.hidden = true;
@@ -1391,6 +1391,83 @@
         facts.supabase?.url !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co') {
       throw new Error('unavailable');
     }
+    const host = stagingHosts.get(root);
+    if (host) host.textExecutionEnabled = facts.aiTextExecutionEnabled === true;
+  }
+
+  // Explicit consent, prepare, then a single user-triggered POST. Uses the
+  // existing form/ticket/renderer and lifecycle erasure, never trial fixtures.
+  function mountTextExecution(root, client, host, section, feature, form) {
+    if (host.textExecutionEnabled !== true || feature === 'art-generation') return null;
+    const doc = root.ownerDocument;
+    const resultRoot = doc.createElement('div');
+    const consentLabel = doc.createElement('label');
+    const consent = doc.createElement('input');
+    consent.type = 'checkbox';
+    consentLabel.append(consent, '選択した入力をOpenAIへ送信することに同意します。標準の監視保持があり、保存OFFは保持ゼロを意味しません。');
+    const prepare = doc.createElement('button');
+    prepare.type = 'button'; prepare.textContent = 'AI送信対象を確認する';
+    const execute = doc.createElement('button');
+    execute.type = 'button'; execute.textContent = '確認した入力でAIを1回実行する'; execute.disabled = true;
+    const status = doc.createElement('p'); status.setAttribute('aria-live', 'polite');
+    section.append(consentLabel, prepare, execute, status, resultRoot);
+    let revision = 0, pending = null, attempted = false, busy = false;
+    const abort = new doc.defaultView.AbortController();
+    const clear = () => { revision++; pending = null; execute.disabled = true; status.textContent = ''; };
+    const flow = createOfflineScreenFlow({formRoot: section, resultRoot, form, feature,
+      isCurrent: host.current, subscribeScopeChange: dispose => {
+        const stop = () => { clear(); abort.abort(); dispose(); };
+        host.cleanups.push(stop);
+        return () => { const i = host.cleanups.indexOf(stop); if (i >= 0) host.cleanups.splice(i, 1); };
+      }});
+    if (!flow) return null;
+    section.addEventListener('input', clear); section.addEventListener('change', clear);
+    const send = async (body) => {
+      const token = await verifyStagingInputActor(root, client, host, null);
+      const timer = doc.defaultView.setTimeout(() => abort.abort(), 95000);
+      try {
+        const r = await doc.defaultView.fetch('/api/ai-text-review', {method: 'POST', cache: 'no-store',
+          credentials: 'same-origin', signal: abort.signal,
+          headers: {'Content-Type': 'application/json', 'X-Novelight-Text-Review': '1', Authorization: 'Bearer ' + token},
+          body: JSON.stringify(body)});
+        if (!r.ok) throw new Error('unavailable');
+        const value = await r.json();
+        await verifyStagingInputActor(root, client, host, null);
+        return value;
+      } finally { doc.defaultView.clearTimeout(timer); }
+    };
+    prepare.addEventListener('click', async () => {
+      if (busy || attempted || !consent.checked || !host.current()) return;
+      clear(); const current = revision; const ticket = flow.begin();
+      if (!ticket) return;
+      busy = true; prepare.disabled = true;
+      try {
+        const value = await send({action: 'prepare', ...ticket.request, consent: true});
+        if (current !== revision || !host.current() || !consent.checked) return;
+        if (value.featureKey !== feature || !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
+            !/^[a-f0-9-]{36}$/.test(value.operationId || '') || value.model !== 'gpt-5.6-luna' ||
+            value.capJPY !== 250 || !(Date.parse(value.expiresAt) > Date.now())) throw new Error('unavailable');
+        if (value.executionEnabled !== true) { status.textContent = '入力対象を確認しました。AI実行は停止しています。'; return; }
+        pending = {ticket, value}; execute.disabled = false;
+        status.textContent = '最大250円を内部予約します。円建て請求確定額の保証ではありません。';
+      } catch { if (current === revision) status.textContent = '送信対象を確認できませんでした。'; }
+      finally { busy = false; prepare.disabled = attempted; }
+    });
+    execute.addEventListener('click', async () => {
+      if (!pending || busy || attempted || !consent.checked || !host.current()) return;
+      const selected = pending; const current = revision;
+      pending = null; busy = true; attempted = true; prepare.disabled = true; execute.disabled = true;
+      try {
+        const value = await send({action: 'execute', ...selected.ticket.request, consent: true,
+          operationId: selected.value.operationId, sourceHash: selected.value.sourceHash});
+        if (current !== revision || !host.current()) return;
+        if (value.operationId !== selected.value.operationId || value.sourceHash !== selected.value.sourceHash ||
+            !flow.present(selected.ticket.ticket, {featureKey: value.featureKey, result: value.result})) throw new Error('unavailable');
+        status.textContent = 'AIの候補です。内容を確認してから利用してください。';
+      } catch { if (current === revision) { flow.clear(); status.textContent = '結果を確認できませんでした。自動再送は行いません。'; } }
+      finally { busy = false; }
+    });
+    return flow;
   }
 
   async function verifyStagingInputActor(root, client, host, actor) {
@@ -1476,10 +1553,13 @@
     section.append(select, load, status, content);
     let generation = 0;
     let currentForm = null;
+    let currentTextFlow = null;
     let source = null;
     let sourceBody = '';
     const reset = () => {
       generation += 1;
+      currentTextFlow?.dispose();
+      currentTextFlow = null;
       currentForm?.invalidate();
       currentForm = null;
       if (source) source.value = '';
@@ -1502,6 +1582,7 @@
       content.appendChild(formRoot);
       currentForm = buildSelectionForm(formRoot, feature, catalog, false);
       if (!currentForm) throw new Error('unavailable');
+      currentTextFlow = mountTextExecution(root, client, host, formRoot, feature, currentForm);
     };
     function reviewExcerpt(targetId, body, revision) {
       if (typeof body !== 'string' || !body.trim() || body.length > 200000 ||
@@ -1727,6 +1808,7 @@
           const form = buildSelectionForm(section, feature, choices, false);
           if (!form) throw new Error('unavailable');
           host.forms.push(form);
+          mountTextExecution(root, client, host, section, feature, form);
         }
         if (page === 'admin-reports.html') {
           for (const [feature, key] of [
@@ -1986,6 +2068,7 @@
               connectedInputFeatures.has(feature) ? formalInputConfirmation(root, client, host, feature) : null);
             if (!form) throw new Error('unavailable');
             host.forms.push(form);
+            mountTextExecution(root, client, host, section, feature, form);
           }
           if (page === 'episode-edit.html') await mountPrepublishTrial(root, client, host);
         } catch {
@@ -2077,6 +2160,7 @@
             section.appendChild(title); root.appendChild(section);
             const form = buildSelectionForm(section, feature, choices, false, formalInputConfirmation(root, client, host, feature));
             if (!form) throw new Error('unavailable'); host.forms.push(form);
+            mountTextExecution(root, client, host, section, feature, form);
           }
         } catch { host.dispose(); }
       });
@@ -2161,6 +2245,7 @@
     createScreenController,
     buildSelectionForm,
     createOfflineScreenFlow,
+    mountTextExecution,
     openOfflineScreenFlow,
     beginStagingReadOnlyPage,
     clearStagingReadOnlyPage,

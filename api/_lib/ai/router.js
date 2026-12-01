@@ -132,9 +132,19 @@ export function createAiRouter({
     ) {
       throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
     }
-    // Includes conservative message overhead in the existing 36k token quote.
-    const tokenCeiling = Buffer.byteLength(system + user, 'utf8') + 1024;
-    if (tokenCeiling > 36000) throw new AiRouterError('AI_INVALID_INPUT');
+    // Keep the small-request byte envelope; formal quotes use the separately
+    // verified Provider input ceiling, including protocol overhead.
+    const inputBytes = Buffer.byteLength(system + user, 'utf8') + 1024;
+    if (inputBytes > 36000) throw new AiRouterError('AI_INVALID_INPUT');
+    // A formal host reserves against a verified Provider input ceiling, not
+    // a guessed token count. The existing small-request byte bound remains.
+    const tokenCeiling = route.maxInputTokens ?? inputBytes;
+    if (
+      !Number.isSafeInteger(tokenCeiling) ||
+      tokenCeiling < inputBytes ||
+      tokenCeiling > 1050000
+    )
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
     const price = (input, output) => {
       const value =
         (BigInt(input) * BigInt(route.inputMicrosPerMillion) +
@@ -214,8 +224,9 @@ export function createAiRouter({
     };
     stage('authorization');
     if (
-      (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
-      true
+      (await bounded(() =>
+        authorize(globalThis.structuredClone(scope), { boundary: 'reserve' })
+      )) !== true
     )
       throw new AiRouterError('AI_ACCESS_DENIED');
     stage('reservation');
@@ -233,8 +244,9 @@ export function createAiRouter({
     try {
       stage('authorization');
       if (
-        (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
-        true
+        (await bounded(() =>
+          authorize(globalThis.structuredClone(scope), { boundary: 'claim' })
+        )) !== true
       )
         throw new AiRouterError('AI_ACCESS_DENIED');
       stage('claim');
@@ -324,8 +336,9 @@ export function createAiRouter({
       // cannot release a result based on its earlier authorization.
       stage('authorization');
       if (
-        (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
-        true
+        (await bounded(() =>
+          authorize(globalThis.structuredClone(scope), { boundary: 'delivery' })
+        )) !== true
       )
         throw new AiRouterError('AI_ACCESS_DENIED');
       // The connected host validates in this SAME freshly authorized delivery
