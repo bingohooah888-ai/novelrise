@@ -1864,7 +1864,7 @@
     try {
       const response = await root.ownerDocument.defaultView.fetch('/api/ai-prepublish-trial', {
         method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: await headers(),
-        signal: root.ownerDocument.defaultView.AbortSignal.timeout(8000)
+        signal: root.ownerDocument.defaultView.AbortSignal.timeout(15000)
       });
       if (!response.ok) return;
       scope = await response.json();
@@ -1902,7 +1902,8 @@
       try {
         const response = await root.ownerDocument.defaultView.fetch('/api/ai-prepublish-trial', {
           method: 'POST', cache: 'no-store', credentials: 'same-origin',
-          signal: root.ownerDocument.defaultView.AbortSignal.any([controller.signal, root.ownerDocument.defaultView.AbortSignal.timeout(30000)]),
+          // Host75s absolute + known-receipt cleanup10s < Vercel90s < browser95s.
+          signal: root.ownerDocument.defaultView.AbortSignal.any([controller.signal, root.ownerDocument.defaultView.AbortSignal.timeout(95000)]),
           headers: { ...await headers(), 'Content-Type': 'application/json' },
           body: JSON.stringify({ operationId: operation, selection: scope.selection })
         });

@@ -19,6 +19,20 @@ export const TRIAL_FEATURE = 'prepublish-check';
 // Provider-enforced input limit, not an estimate of this fixture's tokens.
 export const TRIAL_MAX_INPUT_TOKENS = 922000;
 export const TRIAL_CAP_MICROS = 250000000;
+// Sequential phase budgets total72s, within75s absolute execution. Only known
+// receipt cleanup may use another10s; Vercel90s and browser95s bound the host.
+export const TRIAL_TIMING = Object.freeze({
+  prepareMs: 12000,
+  dispatchMs: 15000,
+  providerMs: 20000,
+  settlementMs: 10000,
+  reviewMs: 15000,
+  totalMs: 75000,
+  cleanupMs: 10000,
+  dbMs: 3000,
+  vercelSeconds: 90,
+  browserMs: 95000
+});
 export const TRIAL_TEXT =
   '架空の村に、小さな灯台がありました。\n灯台の窓には青い花が飾られていました。\n翌朝、村人は青い花を見つけ、静かにほほえみました。';
 export const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
@@ -95,7 +109,11 @@ export function createPrepublishTrial({
   provider,
   settleUsage = null,
   onStage = () => {},
-  now = Date.now
+  now = Date.now,
+  absoluteDeadlineMs = Math.min(
+    now() + TRIAL_TIMING.totalMs,
+    Date.parse(scope.expiresAt)
+  )
 }) {
   const selection = {
     novelId: String(scope.workId),
@@ -218,7 +236,8 @@ export function createPrepublishTrial({
         ]
       },
       now,
-      onStage
+      onStage,
+      timing: { ...TRIAL_TIMING, absoluteDeadlineMs }
     }
   );
   return Object.freeze({
@@ -271,25 +290,29 @@ export function createTrialOpenAiProvider({
               : options.signal,
             headers: { ...options.headers, 'OpenAI-Project': projectId }
           });
-          await onReceipt({
-            outcome: 'headers_received',
-            httpStatus: response.status,
-            requestId: response.headers.get('x-request-id')
-          });
+          void Promise.resolve(
+            onReceipt({
+              outcome: 'headers_received',
+              httpStatus: response.status,
+              requestId: response.headers.get('x-request-id')
+            })
+          ).catch(() => {});
           if (!response.ok) return response;
           const body = await response.json();
           if (body.service_tier !== 'default')
             throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
-          await onReceipt({
-            outcome: 'terminal_receipt',
-            httpStatus: response.status,
-            responseId: body.id,
-            requestId: response.headers.get('x-request-id'),
-            model: body.model,
-            serviceTier: body.service_tier,
-            status: body.status,
-            usage: body.usage
-          });
+          void Promise.resolve(
+            onReceipt({
+              outcome: 'terminal_receipt',
+              httpStatus: response.status,
+              responseId: body.id,
+              requestId: response.headers.get('x-request-id'),
+              model: body.model,
+              serviceTier: body.service_tier,
+              status: body.status,
+              usage: body.usage
+            })
+          ).catch(() => {});
           return { ok: true, json: async () => body };
         }
       }).generate(args)
@@ -302,7 +325,8 @@ export function createTrialOpenAiProvider({
 export function createTrialReceiptRecorder({
   scope,
   serviceClient,
-  onStage = () => {}
+  onStage = () => {},
+  now = Date.now
 }) {
   let receipt = null;
   let known = null;
@@ -318,9 +342,15 @@ export function createTrialReceiptRecorder({
     // Cache rejection too: no automatic retry on an uncertain RPC result.
     settlement ??= Promise.resolve().then(async () => {
       onStage('settlement');
-      const r = await serviceClient.rpc('novelight_ai_settle_usage', args);
-      if (r.error || r.data !== true) throw Error('AI_SETTLEMENT_UNAVAILABLE');
-      return r;
+      const began = now();
+      try {
+        const r = await serviceClient.rpc('novelight_ai_settle_usage', args);
+        if (r.error || r.data !== true)
+          throw Error('AI_SETTLEMENT_UNAVAILABLE');
+        return r;
+      } finally {
+        onStage('settlement', null, now() - began);
+      }
     });
     return settlement;
   }
@@ -376,6 +406,7 @@ export function createTrialReceiptRecorder({
             requestId,
             httpStatus: Number.isInteger(raw.httpStatus) ? raw.httpStatus : null
           };
+      const began = now();
       const saved = await serviceClient
         .from('novelight_ai_usage_requests')
         .update({ trial_receipt: receipt })
@@ -391,6 +422,7 @@ export function createTrialReceiptRecorder({
         .eq('status', 'reserved')
         .select('id')
         .maybeSingle();
+      onStage('receipt', null, now() - began);
       if (saved.error || !saved.data) throw Error('AI_RECEIPT_UNAVAILABLE');
       if (!terminal) {
         onStage('provider');

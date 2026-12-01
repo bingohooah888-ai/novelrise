@@ -1,12 +1,16 @@
 // New trial UI only. All data/auth/Provider responses here are synthetic.
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
+import { formalHostFixture } from '../../helpers/prepublish-formal-host.mjs';
 const source = await readFile(
   new globalThis.URL('../../../novelight-ai-review-result.js', import.meta.url),
   'utf8'
 );
 const origin = 'https://novelrise-fixture.vercel.app';
-async function fixture(page, { enabled = true, delayed = false } = {}) {
+async function fixture(
+  page,
+  { enabled = true, delayed = false, host = null } = {}
+) {
   let posts = 0,
     release;
   await page.route('**/*', async (route) => {
@@ -30,6 +34,17 @@ async function fixture(page, { enabled = true, delayed = false } = {}) {
         }
       });
     if (url.pathname === '/api/ai-prepublish-trial') {
+      if (host) {
+        const response = await host.handle(
+          route.request().method(),
+          route.request().method() === 'POST'
+            ? route.request().postDataJSON()
+            : undefined
+        );
+        return route
+          .fulfill({ status: response.status, json: response.body })
+          .catch(() => {});
+      }
       if (!enabled)
         return route.fulfill({
           status: 404,
@@ -197,4 +212,96 @@ test('late response after logout cannot revive trial results', async ({
   await page.evaluate(() => globalThis.logoutTrial());
   f.release();
   await expect(page.locator('[data-novelight-trial-result]')).toHaveCount(0);
+});
+
+test.describe('phased formal host', () => {
+  test.describe.configure({ retries: 0 });
+  test('27s-plus receipt path returns HTTP200 through real validator/renderer and clears selection', async ({
+    page
+  }, info) => {
+    test.setTimeout(95000);
+    const host = formalHostFixture({
+      providerMs: 19000,
+      authMs: 150,
+      headerMs: 2900,
+      receiptMs: 2900,
+      settlementMs: 2900
+    });
+    await fixture(page, { host });
+    await select(page);
+    const response = page.waitForResponse(
+      (r) =>
+        r.url().endsWith('/api/ai-prepublish-trial') &&
+        r.request().method() === 'POST',
+      { timeout: 90000 }
+    );
+    await page
+      .getByRole('button', { name: '架空入力で公開前チェックを1回実行' })
+      .click();
+    expect((await response).status()).toBe(200);
+    await expect(page.locator('[data-novelight-trial-result]')).toContainText(
+      '公開前の確認候補'
+    );
+    expect(host.state.posts).toBe(1);
+    expect(host.state.settlements).toBe(1);
+    expect(host.state.ledger.status).toBe('settled');
+    const completed = host.state.diagnostics.find(
+      (x) => x.event === 'novelight_prepublish_trial_completed'
+    );
+    console.log('SYNTHETIC_HOST_TIMINGS ' + JSON.stringify(completed));
+    expect(completed.elapsedMs).toBeGreaterThan(27091);
+    expect(completed.elapsedMs).toBeLessThan(75000);
+    expect(
+      completed.timings.some(
+        (x) =>
+          x.stage === 'provider' && x.elapsedMs >= 19000 && x.elapsedMs < 20000
+      )
+    ).toBe(true);
+    expect(
+      completed.timings.some(
+        (x) => x.stage === 'settlement' && x.elapsedMs >= 2900
+      )
+    ).toBe(true);
+    await info.attach('synthetic-host-timings', {
+      contentType: 'application/json',
+      body: JSON.stringify(completed)
+    });
+    await page
+      .locator(
+        '[data-novelight-ai-form="prepublish-check"] [data-ai-field="episodeIds"]'
+      )
+      .selectOption([]);
+    await expect(page.locator('[data-novelight-trial-result]')).toBeEmpty();
+    await expect(
+      page.getByRole('button', { name: '架空入力で公開前チェックを1回実行' })
+    ).toBeDisabled();
+    expect(host.state.posts).toBe(1);
+  });
+
+  for (const event of ['logout', 'pagehide'])
+    test(`validated host result clears after ${event}`, async ({ page }) => {
+      const host = formalHostFixture();
+      await fixture(page, { host });
+      await select(page);
+      await page
+        .getByRole('button', { name: '架空入力で公開前チェックを1回実行' })
+        .click();
+      await expect(page.locator('[data-novelight-trial-result]')).toContainText(
+        '公開前の確認候補'
+      );
+      await page.evaluate(
+        (which) =>
+          which === 'logout'
+            ? globalThis.logoutTrial()
+            : globalThis.dispatchEvent(
+                new globalThis.PageTransitionEvent('pagehide')
+              ),
+        event
+      );
+      await expect(
+        page.locator('[data-novelight-prepublish-trial]')
+      ).toHaveCount(0);
+      expect(host.state.posts).toBe(1);
+      expect(host.state.settlements).toBe(1);
+    });
 });

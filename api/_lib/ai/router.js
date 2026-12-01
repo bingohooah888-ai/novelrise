@@ -49,7 +49,8 @@ export function createAiRouter({
   enabled = false,
   prelimited = false,
   now = Date.now,
-  onStage = () => {}
+  onStage = () => {},
+  timing = null
 }) {
   if (
     typeof authorize !== 'function' ||
@@ -109,6 +110,9 @@ export function createAiRouter({
     const generate = providers[route.provider].generate.bind(
       providers[route.provider]
     );
+    const prepareDispatch = providers[route.provider].prepareDispatch?.bind(
+      providers[route.provider]
+    );
     const expires = Date.parse(route.priceValidUntil);
     const started = now();
     if (
@@ -150,7 +154,30 @@ export function createAiRouter({
       actorId: principal.id.toLowerCase(),
       operationId: operationId.toLowerCase()
     });
-    const deadline = started + route.timeoutMs;
+    if (
+      timing &&
+      (!Number.isSafeInteger(timing.absoluteDeadlineMs) ||
+        timing.absoluteDeadlineMs <= started ||
+        timing.absoluteDeadlineMs - started > 75000 ||
+        !['dispatchMs', 'settlementMs', 'reviewMs'].every(
+          (k) =>
+            Number.isSafeInteger(timing[k]) &&
+            timing[k] > 0 &&
+            timing[k] <= 15000
+        ))
+    )
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+    let deadline = timing
+      ? Math.min(started + timing.dispatchMs, timing.absoluteDeadlineMs)
+      : started + route.timeoutMs;
+    let activeStage = 'authorization';
+    const stage = (name) => {
+      activeStage = name;
+      onStage(name);
+    };
+    const phase = (ms) => {
+      if (timing) deadline = Math.min(now() + ms, timing.absoluteDeadlineMs);
+    };
     const bounded = async (operation) => {
       const current = now();
       if (
@@ -163,8 +190,9 @@ export function createAiRouter({
       }
       let timer;
       let cancel;
+      const measuredStage = activeStage;
       try {
-        return await Promise.race([
+        const value = await Promise.race([
           Promise.resolve().then(operation),
           new Promise((_, reject) => {
             cancel = () =>
@@ -173,18 +201,22 @@ export function createAiRouter({
             signal?.addEventListener('abort', cancel, { once: true });
           })
         ]);
+        if (signal?.aborted || now() < current || now() >= deadline)
+          throw new AiRouterError('AI_EXECUTION_INTERRUPTED');
+        return value;
       } finally {
         globalThis.clearTimeout(timer);
         if (cancel) signal?.removeEventListener('abort', cancel);
+        onStage(measuredStage, null, now() - current);
       }
     };
-    onStage('authorization');
+    stage('authorization');
     if (
       (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
       true
     )
       throw new AiRouterError('AI_ACCESS_DENIED');
-    onStage('reservation');
+    stage('reservation');
     const reservation = await bounded(() =>
       budget.reserve({
         actorId: principal.id,
@@ -197,13 +229,13 @@ export function createAiRouter({
     if (!reservation?.id) throw new AiRouterError('AI_BUDGET_DENIED');
     let chargedMicros = 0;
     try {
-      onStage('authorization');
+      stage('authorization');
       if (
         (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
         true
       )
         throw new AiRouterError('AI_ACCESS_DENIED');
-      onStage('claim');
+      stage('claim');
       if (
         now() >= expires ||
         (await bounded(() =>
@@ -219,17 +251,27 @@ export function createAiRouter({
         throw new AiRouterError('AI_DISPATCH_DENIED');
       }
       chargedMicros = ceilingMicros;
-      onStage('provider');
+      const args = {
+        model: route.model,
+        system,
+        user,
+        maxOutputTokens: route.maxOutputTokens,
+        timeoutMs: route.timeoutMs,
+        dispatchDeadlineMs: deadline,
+        signal,
+        terminalReceiptRequired: true,
+        requestId: requestHash
+      };
+      if (timing && prepareDispatch) await bounded(() => prepareDispatch(args));
+      phase(route.timeoutMs);
+      stage('provider');
       const result = await bounded(() => {
         if (now() < started || now() >= expires || signal?.aborted)
           throw new AiRouterError('AI_DISPATCH_DENIED');
         return generate({
-          model: route.model,
-          system,
-          user,
-          maxOutputTokens: route.maxOutputTokens,
-          // Authentication/claim already used part of the same deadline.
-          // Never grant the Provider a fresh full timeout after that work.
+          ...args,
+          // Trial phases start the communication budget after STOP verification.
+          // Legacy compositions retain their original shared remaining budget.
           timeoutMs: Math.max(1, deadline - now()),
           dispatchDeadlineMs: deadline,
           signal,
@@ -237,7 +279,7 @@ export function createAiRouter({
           requestId: requestHash
         });
       });
-      onStage('provider_validation');
+      stage('provider_validation');
       const input = result?.usage?.inputTokens;
       const output = result?.usage?.outputTokens;
       if (
@@ -255,17 +297,20 @@ export function createAiRouter({
         throw new AiRouterError('AI_PROVIDER_OUTCOME_UNCONFIRMED');
       }
       chargedMicros = price(input, output);
-      onStage('settlement');
+      phase(timing?.settlementMs);
+      stage(timing ? 'finalization' : 'settlement');
       await bounded(() =>
         budget.settle({ reservationId: reservation.id, chargedMicros })
       );
-      onStage('authorization');
+      phase(timing?.reviewMs);
+      if (timing) timing.reviewDeadlineMs = deadline;
+      stage('authorization');
       if (
         (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
         true
       )
         throw new AiRouterError('AI_ACCESS_DENIED');
-      onStage('audit');
+      stage('audit');
       await bounded(() =>
         audit.record({
           featureKey: feature.key,
@@ -293,6 +338,10 @@ export function createAiRouter({
       // reservation and consumed claim survive disconnects and process death.
       // In-flight work may continue at the provider; never start a fallback.
       try {
+        if (timing) {
+          phase(3000);
+          stage('audit');
+        }
         await bounded(() =>
           audit.record({
             featureKey: feature.key,

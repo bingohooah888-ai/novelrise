@@ -117,36 +117,57 @@ export function createBoundTrialProvider({
     deny();
   const requestHash = operationHash(s.actorId, s.operationId);
   let consumed = false;
+  let prepared = false;
+  const check = (args) => {
+    if (
+      now() < at ||
+      now() >= Date.parse(s.expiresAt) ||
+      args.signal?.aborted ||
+      args.model !== s.model ||
+      args.requestId !== requestHash ||
+      args.terminalReceiptRequired !== true ||
+      args.maxOutputTokens !== s.maxOutputTokens ||
+      typeof args.system !== 'string' ||
+      typeof args.user !== 'string' ||
+      createHash('sha256')
+        .update(JSON.stringify([args.system, args.user]))
+        .digest('hex') !== s.promptHash ||
+      Buffer.byteLength(args.system + args.user, 'utf8') + 1024 > 36000
+    )
+      deny();
+  };
+  const prepareDispatch = async (args) => {
+    if (consumed) throw Error('AI_TRIAL_ALREADY_CONSUMED');
+    check(args);
+    // No retry after an uncertain check or POST. A process restart still meets
+    // the same durable Router operation hash, so the DB rejects a second claim.
+    consumed = true;
+    if (
+      (await verifyClaim(Object.freeze({ ...s, requestHash }))) !== true ||
+      now() < at ||
+      now() >= Date.parse(s.expiresAt)
+    )
+      deny();
+    // Claim/STOP reads consume the Router's remaining time too. A late check
+    // must not start a POST after the deadline or a client disconnect.
+    if (args.signal?.aborted) deny();
+    const remaining =
+      args.dispatchDeadlineMs === undefined
+        ? args.timeoutMs
+        : Math.min(args.timeoutMs, args.dispatchDeadlineMs - now());
+    if (
+      args.dispatchDeadlineMs !== undefined &&
+      (!Number.isSafeInteger(remaining) || remaining < 1)
+    )
+      deny();
+    prepared = true;
+  };
   return Object.freeze({
+    prepareDispatch,
     async generate(args) {
-      if (consumed) throw Error('AI_TRIAL_ALREADY_CONSUMED');
-      if (
-        now() < at ||
-        now() >= Date.parse(s.expiresAt) ||
-        args.model !== s.model ||
-        args.requestId !== requestHash ||
-        args.terminalReceiptRequired !== true ||
-        args.maxOutputTokens !== s.maxOutputTokens ||
-        typeof args.system !== 'string' ||
-        typeof args.user !== 'string' ||
-        createHash('sha256')
-          .update(JSON.stringify([args.system, args.user]))
-          .digest('hex') !== s.promptHash ||
-        Buffer.byteLength(args.system + args.user, 'utf8') + 1024 > 36000
-      )
-        deny();
-      // No retry after an uncertain check or POST. A process restart still meets
-      // the same durable Router operation hash, so the DB rejects a second claim.
-      consumed = true;
-      if (
-        (await verifyClaim(Object.freeze({ ...s, requestHash }))) !== true ||
-        now() < at ||
-        now() >= Date.parse(s.expiresAt)
-      )
-        deny();
-      // Claim/STOP reads consume the Router's remaining time too. A late check
-      // must not start a POST after the deadline or a client disconnect.
-      if (args.signal?.aborted) deny();
+      if (!prepared) await prepareDispatch(args);
+      check(args);
+      prepared = false;
       const remaining =
         args.dispatchDeadlineMs === undefined
           ? args.timeoutMs

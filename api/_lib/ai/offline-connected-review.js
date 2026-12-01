@@ -145,9 +145,20 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
       }
       let prepared;
       const stage = (name) => execution.onStage?.(name);
-      const deadline = Date.now() + 30000;
-      const bounded = async (action) => {
-        if (Date.now() >= deadline || signal?.aborted || isCurrent() !== true)
+      const now = execution.now || Date.now;
+      const timing = execution.timing;
+      const absolute = timing?.absoluteDeadlineMs ?? now() + 30000;
+      let deadline = timing
+        ? Math.min(absolute, now() + timing.prepareMs)
+        : absolute;
+      const bounded = async (
+        action,
+        whole = false,
+        measuredStage = 'authorization'
+      ) => {
+        const began = now();
+        const limit = whole ? absolute : deadline;
+        if (now() >= limit || signal?.aborted || isCurrent() !== true)
           invalid();
         let timer;
         try {
@@ -156,12 +167,13 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
             new Promise((_, reject) => {
               timer = globalThis.setTimeout(
                 () => reject(new Error('AI_OFFLINE_HANDOFF_UNAVAILABLE')),
-                Math.max(1, deadline - Date.now())
+                Math.max(1, limit - now())
               );
             })
           ]);
         } finally {
           globalThis.clearTimeout(timer);
+          if (!whole) execution.onStage?.(measuredStage, null, now() - began);
         }
       };
       try {
@@ -180,11 +192,15 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
             execution.externalProcessingApproved !== true
           )
             return false;
-          const fresh = await bounded(() =>
-            execution.resolveScope(pinned, auth)
+          const fresh = await bounded(
+            () => execution.resolveScope(pinned, auth),
+            true
           );
           if (JSON.stringify(fresh) !== sourceScope) return false;
-          const read = await bounded(() => connected.prepare(pinned, auth));
+          const read = await bounded(
+            () => connected.prepare(pinned, auth),
+            true
+          );
           return (
             isCurrent() === true && read.requestHash === prepared.requestHash
           );
@@ -198,29 +214,42 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
           providers: execution.providers,
           routes: execution.routes,
           onStage: execution.onStage,
+          timing,
           ...(execution.now ? { now: execution.now } : {})
         });
-        const response = await bounded(() =>
-          router.run({
-            ...scope,
-            featureKey: pinned.featureKey,
-            revision: prepared.requestHash,
-            system: prepared.prompt.system,
-            user: prepared.prompt.user,
-            operationId,
-            signal
-          })
+        const response = await bounded(
+          () =>
+            router.run({
+              ...scope,
+              featureKey: pinned.featureKey,
+              revision: prepared.requestHash,
+              system: prepared.prompt.system,
+              user: prepared.prompt.user,
+              operationId,
+              signal
+            }),
+          true
         );
+        if (timing) deadline = timing.reviewDeadlineMs;
         stage('authorization');
-        if (signal?.aborted || !(await authorize())) invalid();
+        if (signal?.aborted || !(await bounded(authorize))) invalid();
         stage('validator');
-        const result = await bounded(() =>
-          connected.review(pinned, auth, {
-            requestHash: prepared.requestHash,
-            modelText: response.text
-          })
+        const result = await bounded(
+          () =>
+            connected.review(pinned, auth, {
+              requestHash: prepared.requestHash,
+              modelText: response.text
+            }),
+          false,
+          'validator'
         );
-        if (signal?.aborted || isCurrent() !== true) invalid();
+        if (
+          signal?.aborted ||
+          isCurrent() !== true ||
+          now() >= deadline ||
+          now() >= absolute
+        )
+          invalid();
         return result;
       } catch (error) {
         execution.onStage?.(null, error);

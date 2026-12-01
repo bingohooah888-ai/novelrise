@@ -96,12 +96,19 @@ function fixture({
   const recorder = createTrialReceiptRecorder({
     scope,
     serviceClient: client,
-    onStage: (name) => stages.push(name)
+    onStage: (name, _error, elapsed) => {
+      if (elapsed === undefined) stages.push(name);
+    }
   });
+  let pending = Promise.resolve();
   const rawProvider = createTrialOpenAiProvider({
     apiKey: 'fixture-only',
     projectId: 'proj_Fixture',
-    onReceipt: recorder.record,
+    onReceipt: (raw) => {
+      pending = pending.then(() => recorder.record(raw));
+      void pending.catch(() => {});
+      return pending;
+    },
     fetchImpl: async (_url, options) => {
       posts++;
       assert.equal(options.method, 'POST');
@@ -149,8 +156,8 @@ function fixture({
     enabled: true,
     prelimited: true,
     now: () => clock,
-    onStage: (name) => {
-      if (name) stages.push(name);
+    onStage: (name, _error, elapsed) => {
+      if (name && elapsed === undefined) stages.push(name);
     },
     authorize: async () => {
       clock += 500;
@@ -182,15 +189,23 @@ function fixture({
         row.claimed = true;
         return true;
       },
-      settle: ({ reservationId, chargedMicros }) =>
-        recorder.settle({
+      settle: async ({ reservationId, chargedMicros }) => {
+        await pending;
+        return recorder.settle({
           p_reservation_id: reservationId,
           p_charged_micros: chargedMicros
-        })
+        });
+      }
     }
   });
   return {
-    run: () => router.run({ ...request, signal: controller.signal }),
+    run: async () => {
+      try {
+        return await router.run({ ...request, signal: controller.signal });
+      } finally {
+        await pending.catch(() => {});
+      }
+    },
     inspect: () => ({ row, posts, settlements, timeout, stages }),
     recorder
   };

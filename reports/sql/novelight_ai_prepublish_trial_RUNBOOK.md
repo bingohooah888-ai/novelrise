@@ -12,7 +12,7 @@
 - 通常runtimeはSTOP／全予算0を保つ。専用reserve/claimだけが完全一致の1操作を原子的に認める。同じadvisory lockと既存台帳・永続unique indexを再利用し、別利用者・別機能・再実行・結果不明の並走を拒否する。2026-12-01の限定試験は1件の予約・claim・Provider終端receiptを記録したが、正式hostは403で結果未反映。一般解禁の証拠にはしない。
 - 画面GETは読取のみ。選択が一致した利用者の明示ボタン操作1回でPOSTする。秘密・prompt・raw回答をブラウザに返さない。返すのは固定架空本文、validated候補、許可リストのusage/receiptだけ。
 - Providerは固定project header、store:false、default tier、tools無し、非stream/background。store:falseは標準監視保持をなくさない。標準最大30日等の契約条件を確認する。fallback/retryはない。
-- レシートは既存台帳のtrial_receiptへ許可フィールドのみ保存。HTTP request IDを本文読取より先に保存し、応答／worker不明時の照合に使う。JPY台帳額は保守的予約／精算額であり、請求書・実FX原価確定とは区別する。
+- レシートは既存台帳のtrial_receiptへ許可フィールドのみ保存。HTTP request ID受信時に保存を開始し、本文読取をDB待機で止めない。header→terminal receipt→正式精算のDB処理は直列化し、結果返却前に完了を確認する。応答／worker不明時は全額予約を保持して照合する。JPY台帳額は保守的予約／精算額であり、請求書・実FX原価確定とは区別する。
 - 終了時はまずSTOP.sqlで専用scope=NULLと通常STOP／予算0を確定し、専用資格失効、session失効、branch設定復元、Preview削除/API404を確認する。
 - 台帳・receipt・冪等性記録が残ったらrollbackで消さない。停止したスキーマを保持し、照合対象を報告する。完全に空の場合だけROLLBACK_PROPOSALを適用できる。dispatch_claimed/indexは適用前のbaselineに従い、依存関係を確認して復元する。
 
@@ -26,3 +26,13 @@ CIは既存の使い捨てPostgreSQLで専用scopeの正常予約／claim・通�
 - Routerの期限を延長せず、Providerへ残時間を渡し、送信直前claim/STOP確認後にも残時間・切断を再確認する。既知の完了usageのみ、receiptを永続保存後、切断から独立した各3秒上限のDB要求で正式精算する。同一精算の成功・拒否promiseを共有し自動再試行しない。未知の結果・不正receipt・精算拒否は予約保持。財務処理の完了は回答validator合格や結果配信を意味しない。worker自体の消失では引き続き手動照合が必要。
 - 失敗ログは許可リストのstage・code・経過msだけ。本文・JWT・秘密値・任意の例外メッセージ／stackは出さない。認証拒否403と実行処理障害503を区別する。検証側は実POST応答のcloneから許可項目だけをページ内で捕捉し、CDP本文取得失敗のために再送しない。
 - この修正のStaging配備・追加生成は今回の承認外。通常STOP／予算0、専用scope無効、資格失効、Preview削除状態を維持する。正式AI完成数0/33、正式入力28/33、Gate A一般解禁NO-GO。
+
+## HTTP503後の段階期限（非課金候補）
+
+- 実証基準 `f7d6df34c78257d3b458f204ee1bdb3b0b37bd3c` は入力245・出力501tokenの生成1回と正式精算に到達したが、`settlement / AI_EXECUTION_INTERRUPTED / 27091ms` でHTTP503。精算済み `de7fb8f9-0f9c-46ed-8637-50447bf64e3d`（内部291402microJPY）と前回台帳は変更しない。$0.0006502はtoken料金計算値で、公式利用照合は未確定。過去のSQL精算所要時間は記録がなく断定できない。
+- 今回は必要な認証を省略せず、限定hostだけの時間管理を変更する。準備12秒、事前認可・予約・claim・送信直前STOP確認15秒、Provider通信20秒、receipt保存と正式精算待機10秒、実行後の再認証・監査・validator・結果返却15秒。各段階は全体絶対上限75秒とscope expiryの早い方で打ち切る。段階予算合計72秒は75秒以内。Provider期限内の終端応答がある場合に限り、後続の精算・検証段階へ進める。
+- Provider通信の20秒にはDB保存・精算待機を含めない。Provider完了後の通常経路ではreceipt保存と既存精算promiseを待ち、拒否・不明を成功に変換しない。client切断時も、既知の終端receiptについては独立した各3秒のDB要求で保存・精算を継続し、応答前のcleanup待機は最大10秒。worker自体の消失では引き続き予約保持と手動照合が必要。
+- 75秒＋cleanup10秒はVercel関数上限90秒未満、画面POST待機95秒未満。GETはhost12秒／画面15秒。Vercel上限はこの関数だけのコード設定であり、配備・実設定変更は今回行わない。scope expiry後や認可喪失後に結果を返さない。停止後の新規dispatch、retry、fallbackは引き続き禁止。
+- 診断に許可リストの段階別経過msを追加する。`settlement` は正式精算RPC、`finalization` はreceipt＋精算promise全体の待機時間。非同期処理の測定は重複するため単純合算しない。記録は最大64件、本文・JWT・秘密値・raw回答・任意の例外文字列は含めない。
+- 非課金一貫検証は実際の正式host、owner/session Reader、Router、Provider adapter、receipt recorder、validator、既存画面コードを使用する。外部Auth・DB・Provider境界だけを合成データへ差し替え、実JWT／実RLS／実AIの合格とは扱わない。Provider約19秒＋各DB要求2.9秒＋認証待機で27秒超となる成功、HTTP200、validator、表示・対象変更／logout／pagehide時の消去を確認する。期限を超えたProviderは成功にせず、未知の結果の全額予約を保持する。
+- 実AI・Preview・実DB・資格変更なし。通常STOP／予算0／scope無効を維持し、正式AI0/33・Staging入力28/33・一般Gate A NO-GOを変更しない。次の有料試験には新候補CIとこの非課金一貫検証の合格、および新しい操作ID・資格1件・Preview1回等の別途限定承認が必要。

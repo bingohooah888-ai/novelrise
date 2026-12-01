@@ -11,6 +11,7 @@ import {
   createTrialOpenAiProvider,
   createTrialReceiptRecorder,
   resolvePrepublishTrial,
+  TRIAL_TIMING,
   STAGING
 } from './_lib/ai/prepublish-trial.js';
 
@@ -23,6 +24,7 @@ const STAGES = new Set([
   'provider_validation',
   'receipt',
   'settlement',
+  'finalization',
   'audit',
   'validator',
   'response'
@@ -46,7 +48,7 @@ const CODES = new Set([
 ]);
 
 // Exported for regression tests. No arbitrary message/stack/body reaches logs.
-export function trialFailureDiagnostic(stage, error, elapsedMs) {
+export function trialFailureDiagnostic(stage, error, elapsedMs, timings = []) {
   const code = error?.code ?? error?.message;
   return {
     event: 'novelight_prepublish_trial_failed',
@@ -55,7 +57,17 @@ export function trialFailureDiagnostic(stage, error, elapsedMs) {
     elapsedMs:
       Number.isSafeInteger(elapsedMs) && elapsedMs >= 0
         ? Math.min(elapsedMs, 3600000)
-        : null
+        : null,
+    timings: timings
+      .slice(-64)
+      .filter(
+        (x) =>
+          STAGES.has(x.stage) &&
+          Number.isSafeInteger(x.elapsedMs) &&
+          x.elapsedMs >= 0 &&
+          x.elapsedMs <= 85000
+      )
+      .map((x) => ({ stage: x.stage, elapsedMs: x.elapsedMs }))
   };
 }
 
@@ -116,7 +128,7 @@ export function createPrepublishTrialHandler({
             ...args,
             signal: globalThis.AbortSignal.any([
               controller.signal,
-              globalThis.AbortSignal.timeout(25000)
+              globalThis.AbortSignal.timeout(TRIAL_TIMING.dbMs)
             ])
           })
       }
@@ -125,7 +137,17 @@ export function createPrepublishTrialHandler({
     let failure = null;
     let pendingReceipt = null;
     const started = now();
-    const onStage = (name, error) => {
+    const absoluteDeadlineMs = Math.min(
+      started + TRIAL_TIMING.totalMs,
+      Date.parse(scope.expiresAt)
+    );
+    const timings = [];
+    const onStage = (name, error, elapsedMs) => {
+      if (Number.isSafeInteger(elapsedMs)) {
+        if (STAGES.has(name) && timings.length < 64)
+          timings.push({ stage: name, elapsedMs });
+        return;
+      }
       if (STAGES.has(name)) stage = name;
       // Keep the first precise failure when outer layers intentionally mask it.
       if (error && !failure)
@@ -150,14 +172,15 @@ export function createPrepublishTrialHandler({
           fetch: (url, args) =>
             fetchImpl(url, {
               ...args,
-              signal: globalThis.AbortSignal.timeout(3000)
+              signal: globalThis.AbortSignal.timeout(TRIAL_TIMING.dbMs)
             })
         }
       });
       const recorder = createTrialReceiptRecorder({
         scope,
         serviceClient: financial,
-        onStage
+        onStage,
+        now
       });
       const checkSession = createOfflineOwnerSessionCheck({
         nowEpochSeconds: () => Math.floor(now() / 1000),
@@ -195,9 +218,13 @@ export function createPrepublishTrialHandler({
         projectId: scope.providerProjectId,
         fetchImpl,
         onReceipt: (raw) => {
-          pendingReceipt = recorder.record(raw).catch((error) => {
+          // Serialize header and terminal metadata, but never make Provider
+          // network completion await DB I/O. A retained rejection is not retried.
+          pendingReceipt = (pendingReceipt || Promise.resolve()).then(() =>
+            recorder.record(raw)
+          );
+          void pendingReceipt.catch((error) => {
             onStage(null, error);
-            throw error;
           });
           return pendingReceipt;
         }
@@ -208,13 +235,37 @@ export function createPrepublishTrialHandler({
         verifyActor,
         serviceClient: service,
         provider,
-        settleUsage: recorder.settle,
+        settleUsage: async (args) => {
+          await pendingReceipt;
+          return recorder.settle(args);
+        },
         onStage,
-        now
+        now,
+        absoluteDeadlineMs
       });
       onStage('authorization');
-      if (req.method === 'GET')
-        return res.status(200).json(await trial.inspect(token));
+      if (req.method === 'GET') {
+        let timer;
+        try {
+          const result = await Promise.race([
+            trial.inspect(token),
+            new Promise((_, reject) => {
+              timer = globalThis.setTimeout(
+                () => reject(Error('AI_EXECUTION_INTERRUPTED')),
+                Math.max(
+                  1,
+                  Math.min(TRIAL_TIMING.prepareMs, absoluteDeadlineMs - now())
+                )
+              );
+            })
+          ]);
+          if (controller.signal.aborted || now() >= absoluteDeadlineMs)
+            throw Error('AI_EXECUTION_INTERRUPTED');
+          return res.status(200).json(result);
+        } finally {
+          globalThis.clearTimeout(timer);
+        }
+      }
       if (
         !String(req.headers?.['content-type'] || '').startsWith(
           'application/json'
@@ -238,6 +289,13 @@ export function createPrepublishTrialHandler({
         controller.signal
       );
       onStage('response');
+      if (controller.signal.aborted || now() >= absoluteDeadlineMs)
+        throw Error('AI_EXECUTION_INTERRUPTED');
+      logDiagnostic({
+        ...trialFailureDiagnostic('response', null, now() - started, timings),
+        event: 'novelight_prepublish_trial_completed',
+        code: 'AI_TRIAL_COMPLETED'
+      });
       return res.status(200).json({
         ...result,
         trial: {
@@ -258,7 +316,7 @@ export function createPrepublishTrialHandler({
             new Promise((_, reject) => {
               timer = globalThis.setTimeout(
                 () => reject(Error('AI_RECEIPT_UNAVAILABLE')),
-                6500
+                TRIAL_TIMING.cleanupMs
               );
             })
           ]);
@@ -268,8 +326,11 @@ export function createPrepublishTrialHandler({
           globalThis.clearTimeout(timer);
         }
       }
-      const event =
-        failure || trialFailureDiagnostic(stage, error, now() - started);
+      const event = {
+        ...(failure || trialFailureDiagnostic(stage, error, now() - started)),
+        timings: trialFailureDiagnostic(stage, error, now() - started, timings)
+          .timings
+      };
       logDiagnostic(event);
       return fail(
         event.stage === 'authorization' ? 403 : 503,
