@@ -27,11 +27,11 @@
   <script type="application/ld+json">
     {"@context":"https://schema.org","@type":"WebSite","name":"NOVELIGHT","alternateName":"ノベライト","url":"https://novelight.jp/"}
   </script>
-  <!-- Same approved hero asset: start transfer before CSS parsing and RPC result. -->
-  <link rel="preload" as="image" href="assets/home/06_starfestival_hero_1600x900.webp" fetchpriority="high">
+  <!-- Approved reader hero asset: start transfer before CSS parsing and RPC result. -->
+  <link rel="preload" as="image" href="assets/home/starfestival_hero_1600x900.webp" fetchpriority="high">
   <link rel="preconnect" href="https://fiepaguycecrredwrcwx.supabase.co" crossorigin>
   <script>
-    // Start the public registration-state check while CSS and other scripts load.
+    // Start the public contest-state check while CSS and other scripts load.
     // It is not an authorization decision: the response is still validated below.
     window.novelightContestGatePrefetch = fetch(
       'https://fiepaguycecrredwrcwx.supabase.co/rest/v1/rpc/novelight_public_contest_hero_gate_v1',
@@ -56,7 +56,7 @@
   <style>
     .home-heading-a11y { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     body.novelight-page-index.novelight-public-dark .home-hero-actions[hidden] { display: none !important; }
-    /* Wait for the contest registration gate and initial scroll position before painting slides. */
+    /* Wait for the contest state gate and initial scroll position before painting slides. */
     .home-promo-carousel[data-initializing] { visibility: hidden; }
   </style>
   <link rel="stylesheet" href="novelight-home-theme-bundle.css" data-novelight-theme="sitewide">
@@ -89,8 +89,8 @@
 <section class="home-promo-carousel" aria-label="NOVELIGHT プロモーション" data-initializing>
   <div class="home-promo-track">
     <article id="novelightContestHeroSlide" class="home-promo-slide" aria-label="第1回 星灯祭" hidden>
-      <a class="home-promo-link" href="contest.html#enter" aria-label="第1回 星灯祭へエントリーする">
-        <img class="home-promo-image" src="assets/home/06_starfestival_hero_1600x900.webp" width="1600" height="900" alt="第1回 星灯祭開催！上位5作品に各1万円。エントリー締切は2026年11月30日23時59分、コンテスト開催は12月1日から31日。" loading="eager" fetchpriority="high" decoding="async">
+      <a class="home-promo-link" href="/contest" aria-label="第1回 星灯祭の参加作品を読む">
+        <img class="home-promo-image" src="assets/home/starfestival_hero_1600x900.webp" width="1600" height="900" alt="第1回 星灯祭開催中。参加35作品公開中。12月1日から31日。作品を読みにいく。" loading="eager" fetchpriority="high" decoding="async">
       </a>
     </article>
 
@@ -167,7 +167,7 @@
       const lead = document.getElementById('homeLeadVisual');
       const leadLink = document.getElementById('homeLeadLink');
       const leadVisual = homeLeadVisuals[currentLeadVisual];
-      // Prepare the campaign card while the festival registration gate is checked.
+      // Prepare the campaign card while the festival state gate is checked.
       useOptimizedPromo(lead, leadVisual.src);
       lead.src = leadVisual.src;
       lead.alt = leadVisual.alt;
@@ -182,10 +182,9 @@
       }
 
       const carousel = lead.closest('.home-promo-carousel');
-      // Preserve the existing registration gate: drafts, cancellation, errors and
-      // expired enrollment must not appear as an active entry promotion.
+      // Show the reader promotion only for the active December contest.
       const contestSlide = document.getElementById('novelightContestHeroSlide');
-      let registrationOpen = false;
+      let festivalActive = false;
       try {
         // Reuse the early anonymous lookup when available; use the existing
         // Supabase RPC if an early request failed or was blocked.
@@ -200,14 +199,13 @@
           p_limit: 1,
           p_offset: 0
         });
-        const deadline = Date.parse(data?.entry_deadline_at || '');
-        registrationOpen = !error && data?.ok === true &&
-          data.contest_status === 'registration' &&
-          Number.isFinite(deadline) && Date.now() <= deadline;
+        festivalActive = !error && data?.ok === true &&
+          data.contest_status === 'active' &&
+          Date.now() < Date.parse('2027-01-01T00:00:00+09:00');
       } catch {
-        registrationOpen = false;
+        festivalActive = false;
       }
-      if (registrationOpen) {
+      if (festivalActive) {
         contestSlide.hidden = false;
       } else {
         contestSlide.remove();
