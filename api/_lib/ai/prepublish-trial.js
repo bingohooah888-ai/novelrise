@@ -103,8 +103,7 @@ export function resolvePrepublishTrial(env, now = Date.now()) {
 
 export function createPrepublishTrial({
   scope,
-  ownerReader,
-  verifyActor,
+  authorizeOwner,
   serviceClient,
   provider,
   settleUsage = null,
@@ -121,21 +120,7 @@ export function createPrepublishTrial({
   };
   async function authorize(token) {
     if (now() >= Date.parse(scope.expiresAt)) deny();
-    const actor = await verifyActor(token);
-    if (actor !== scope.actorId) deny();
-    const catalog = await ownerReader.catalog(
-      TRIAL_FEATURE,
-      { novelId: selection.novelId },
-      token
-    );
-    if (
-      !catalog?.episodes?.some(
-        (e) =>
-          e.id === selection.episodeIds[0] && e.novelId === selection.novelId
-      )
-    )
-      deny();
-    return actor;
+    if ((await authorizeOwner(token)) !== true) deny();
   }
   // Real ownership/session checks precede a clearly labelled fixture. Existing
   // manuscript bodies are neither queried nor substituted with mock DB rows.
@@ -157,17 +142,24 @@ export function createPrepublishTrial({
   };
   const prepared = prepareOfflineEvidencePrompt(TRIAL_FEATURE, input);
   const reader = {
-    async prepare(feature, chosen, token) {
+    async prepare(feature, chosen, _token) {
       if (
         feature !== TRIAL_FEATURE ||
         JSON.stringify(chosen) !== JSON.stringify(selection)
       )
         deny();
-      await authorize(token);
+      // resolveScope performs this boundary's fresh authorization. This is a
+      // fixed, nonsecret fixture: no source read or permission cache here.
       return globalThis.structuredClone(prepared);
     },
     async review(feature, chosen, token, response) {
-      await this.prepare(feature, chosen, token);
+      if (
+        feature !== TRIAL_FEATURE ||
+        JSON.stringify(chosen) !== JSON.stringify(selection)
+      )
+        deny();
+      // Router has just reauthorized this result boundary. Validate locally;
+      // do not repeat the same DB observations before the synchronous validator.
       return reviewOfflineEvidenceResponse(feature, input, response);
     }
   };

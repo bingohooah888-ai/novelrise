@@ -149,17 +149,12 @@ test('formal handoff uses fixed nonsecret fixture, real owner capability, durabl
       throw Error('Unexpected RPC');
     }
   };
-  const ownerReader = {
-    catalog: async () => {
-      ownerReads++;
-      return { episodes: [{ id: '8151', novelId: '5991' }] };
-    }
-  };
   const trial = createPrepublishTrial({
     scope: s,
-    ownerReader,
-    verifyActor: async (token) =>
-      token === 'authorized-fixture-token' ? actorId : 'other',
+    authorizeOwner: async (token) => {
+      ownerReads++;
+      return token === 'authorized-fixture-token';
+    },
     serviceClient,
     provider: {
       generate: async (args) => {

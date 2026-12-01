@@ -2,7 +2,6 @@ import {
   applyAdminSecurityHeaders,
   isSameOriginRequest
 } from './_lib/admin-auth.js';
-import { createOfflineOwnerEvidenceReader } from './_lib/ai/offline-evidence-review.js';
 import { createOfflineOwnerSessionCheck } from './_lib/ai/owner-session-evidence.js';
 import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
 import {
@@ -182,36 +181,67 @@ export function createPrepublishTrialHandler({
         onStage,
         now
       });
-      const checkSession = createOfflineOwnerSessionCheck({
-        nowEpochSeconds: () => Math.floor(now() / 1000),
-        verifySignedClaims: async (bearer) => {
-          const r = await author.auth.getClaims(bearer);
-          if (r?.data?.claims?.iss !== STAGING + '/auth/v1')
-            throw Error('AI_ACCESS_DENIED');
-          return r;
-        },
-        readExistingSession: createOfflinePrivateSessionReader({
-          lookupOneSession: async ({ sessionId, actorId }) => {
-            const r = await service.rpc('novelight_ai_session_exists', {
-              p_session_id: sessionId,
-              p_actor_id: actorId
-            });
-            if (r.error) throw Error('AI_ACCESS_DENIED');
-            return r.data === true;
-          }
-        })
+      const readExistingSession = createOfflinePrivateSessionReader({
+        lookupOneSession: async ({ sessionId, actorId }) => {
+          const r = await service.rpc('novelight_ai_session_exists', {
+            p_session_id: sessionId,
+            p_actor_id: actorId
+          });
+          if (r.error) throw Error('AI_ACCESS_DENIED');
+          return r.data === true;
+        }
       });
-      const ownerReader = createOfflineOwnerEvidenceReader({
-        verifyUser: (bearer) => author.auth.getUser(bearer),
-        createAuthorClient: async () => author,
-        checkSession,
-        nowEpochSeconds: () => Math.floor(now() / 1000)
-      });
-      const verifyActor = async (bearer) => {
-        const r = await author.auth.getUser(bearer);
-        if (r.error || r.data?.user?.app_metadata?.internal_e2e !== true)
+      const authorizeOwner = async (bearer) => {
+        // One fresh observation per boundary, never shared with GET, another
+        // request, dispatch or result delivery. Only the two pinned IDs are
+        // read with the user's JWT/RLS; no title, catalog or manuscript.
+        const [identity, verified, novel, episode] = await Promise.all([
+          author.auth.getUser(bearer),
+          author.auth.getClaims(bearer),
+          author
+            .from('novels')
+            .select('id,user_id')
+            .eq('id', scope.workId)
+            .eq('user_id', scope.actorId)
+            .maybeSingle(),
+          author
+            .from('episodes')
+            .select('id,novel_id,user_id,status')
+            .eq('id', scope.episodeId)
+            .eq('novel_id', scope.workId)
+            .eq('user_id', scope.actorId)
+            .maybeSingle()
+        ]);
+        if (
+          identity.error ||
+          identity.data?.user?.id !== scope.actorId ||
+          identity.data.user.app_metadata?.internal_e2e !== true ||
+          verified.error ||
+          verified.data?.claims?.iss !== STAGING + '/auth/v1' ||
+          novel.error ||
+          novel.data?.id !== scope.workId ||
+          novel.data.user_id !== scope.actorId ||
+          episode.error ||
+          episode.data?.id !== scope.episodeId ||
+          episode.data.novel_id !== scope.workId ||
+          episode.data.user_id !== scope.actorId ||
+          !['draft', 'published'].includes(episode.data.status)
+        )
           throw Error('AI_ACCESS_DENIED');
-        return r.data.user.id;
+        // The signature result above belongs only to this boundary. Recheck
+        // expiry and the private session AFTER the reads before releasing any
+        // input/result or permitting reserve/dispatch. Revocation fails closed.
+        const checkSession = createOfflineOwnerSessionCheck({
+          verifySignedClaims: async () => verified,
+          readExistingSession,
+          nowEpochSeconds: () => Math.floor(now() / 1000)
+        });
+        const session = await checkSession({
+          bearerToken: bearer,
+          actorId: scope.actorId,
+          novelId: scope.workId
+        });
+        return session?.active === true;
       };
       const provider = createTrialOpenAiProvider({
         apiKey: env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY,
@@ -231,8 +261,7 @@ export function createPrepublishTrialHandler({
       });
       const trial = createPrepublishTrial({
         scope,
-        ownerReader,
-        verifyActor,
+        authorizeOwner,
         serviceClient: service,
         provider,
         settleUsage: async (args) => {

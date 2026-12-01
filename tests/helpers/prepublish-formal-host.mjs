@@ -13,13 +13,15 @@ export function formalHostFixture({
   authMs = 0,
   headerMs = 0,
   receiptMs = 0,
-  settlementMs = 0
+  settlementMs = 0,
+  dataMs = 0
 } = {}) {
   const start = Date.now();
   const state = {
     posts: 0,
     settlements: 0,
     authChecks: 0,
+    calls: {},
     audit: [],
     diagnostics: [],
     ledger: null,
@@ -28,6 +30,9 @@ export function formalHostFixture({
     stop: mode === 'STOP'
   };
   const now = () => Date.now() + state.offset;
+  const count = (name) => {
+    state.calls[name] = (state.calls[name] || 0) + 1;
+  };
   let activeRequest;
   const scope = {
     actorId,
@@ -81,6 +86,7 @@ export function formalHostFixture({
     supabaseUrl: STAGING,
     auth: {
       getUser: async () => {
+        count('auth.getUser');
         state.authChecks++;
         await wait(authMs);
         if (mode === 'db-timeout')
@@ -89,23 +95,30 @@ export function formalHostFixture({
           ? { error: { message: 'synthetic revoked' } }
           : {
               data: {
-                user: { id: actorId, app_metadata: { internal_e2e: true } }
+                user: {
+                  id: actorId,
+                  app_metadata: { internal_e2e: !state.noLongerOperator }
+                }
               }
             };
       },
-      getClaims: async () => ({
-        data: {
-          claims: {
-            sub: actorId,
-            session_id: '22222222-2222-4222-8222-222222222222',
-            iss: STAGING + '/auth/v1',
-            role: 'authenticated',
-            aud: 'authenticated',
-            iat: Math.floor(start / 1000) - 1,
-            exp: Math.floor(start / 1000) + 3600
+      getClaims: async () => {
+        count('auth.getClaims');
+        await wait(authMs);
+        return {
+          data: {
+            claims: {
+              sub: actorId,
+              session_id: '22222222-2222-4222-8222-222222222222',
+              iss: STAGING + '/auth/v1',
+              role: 'authenticated',
+              aud: 'authenticated',
+              iat: Math.floor(start / 1000) - 1,
+              exp: Math.floor(start / 1000) + 3600
+            }
           }
-        }
-      })
+        };
+      }
     },
     from(table) {
       let patch;
@@ -120,28 +133,47 @@ export function formalHostFixture({
           return q;
         },
         insert: async (value) => {
+          count(table + '.insert');
           state.audit.push(value);
+          if (mode === 'revoked-during-audit') state.revoked = true;
           return { error: null };
         },
-        limit: async () => ({
-          data: [
-            {
-              id: 8151,
-              novel_id: 5991,
-              user_id: actorId,
-              episode_number: 1,
-              status: 'draft',
-              title: 'Synthetic'
-            }
-          ]
-        }),
+        limit: async () => {
+          count(table + '.select');
+          await wait(dataMs);
+          return {
+            data: [
+              {
+                id: 8151,
+                novel_id: 5991,
+                user_id: actorId,
+                episode_number: 1,
+                status: 'draft',
+                title: 'Synthetic'
+              }
+            ]
+          };
+        },
         maybeSingle: async () => {
+          count(table + (patch ? '.update' : '.select'));
+          if (!patch) await wait(dataMs);
           if (table === 'novels')
             return {
               data: {
                 id: 5991,
-                user_id: actorId,
+                user_id: state.otherOwner
+                  ? '44444444-4444-4444-8444-444444444444'
+                  : actorId,
                 title: 'Synthetic',
+                status: 'draft'
+              }
+            };
+          if (table === 'episodes')
+            return {
+              data: {
+                id: 8151,
+                novel_id: 5991,
+                user_id: actorId,
                 status: 'draft'
               }
             };
@@ -163,6 +195,8 @@ export function formalHostFixture({
       return q;
     },
     async rpc(name, p) {
+      count('rpc.' + name);
+      if (name !== 'novelight_ai_settle_usage') await wait(dataMs);
       if (name === 'novelight_ai_session_exists')
         return { data: !state.revoked };
       if (name === 'novelight_ai_trial_allowed') return { data: !state.stop };
@@ -178,11 +212,14 @@ export function formalHostFixture({
           status: 'reserved',
           dispatch_claimed: false
         };
+        if (mode === 'revoked-before-claim') state.revoked = true;
+        if (mode === 'owner-before-claim') state.otherOwner = true;
         return { data: state.ledger.id };
       }
       if (name === 'novelight_ai_claim_trial') {
         if (state.ledger.dispatch_claimed || state.stop) return { data: false };
         state.ledger.dispatch_claimed = true;
+        if (mode === 'STOP-before-send') state.stop = true;
         return { data: true };
       }
       if (name === 'novelight_ai_settle_usage') {
@@ -217,6 +254,7 @@ export function formalHostFixture({
         json: async () => {
           if (mode === 'disconnect') activeRequest.emit('aborted');
           if (mode === 'revoked') state.revoked = true;
+          if (mode === 'operator-lost') state.noLongerOperator = true;
           if (mode === 'absolute-expiry') state.offset = 76000;
           if (mode === 'scope-expiry') state.offset = 2000;
           return {

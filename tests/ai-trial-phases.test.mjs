@@ -14,7 +14,11 @@ test('formal host completes validator with one reservation, claim, receipt, sett
   assert.equal(f.state.settlements, 1);
   assert.equal(f.state.ledger.status, 'settled');
   assert.equal(f.state.ledger.dispatch_claimed, true);
-  assert.ok(f.state.authChecks > 8);
+  assert.equal(f.state.authChecks, 4);
+  assert.equal(
+    Object.values(f.state.calls).reduce((a, b) => a + b, 0),
+    28
+  );
   assert.equal(f.state.audit[0].outcome, 'success');
   const again = await f.handle();
   assert.notEqual(again.status, 200);
@@ -34,7 +38,9 @@ for (const mode of [
   'absolute-expiry',
   'empty',
   'settlement-refused',
-  'receipt-refused'
+  'receipt-refused',
+  'operator-lost',
+  'revoked-during-audit'
 ])
   test(`formal host fails closed: ${mode}`, async () => {
     const f = formalHostFixture({ mode });
@@ -52,6 +58,56 @@ for (const mode of [
     }
     assert.ok(f.state.settlements <= 1);
   });
+
+for (const mode of [
+  'revoked-before-claim',
+  'owner-before-claim',
+  'STOP-before-send'
+])
+  test(`fresh boundary rejects ${mode} without dispatch or refund`, async () => {
+    const f = formalHostFixture({ mode });
+    const r = await f.handle();
+    assert.notEqual(r.status, 200);
+    assert.equal(f.state.posts, 0);
+    assert.equal(f.state.settlements, 0);
+    assert.equal(f.state.ledger.status, 'reserved');
+    assert.equal(f.state.ledger.ceiling_micros, 250000000);
+    assert.equal(f.state.ledger.dispatch_claimed, mode === 'STOP-before-send');
+  });
+
+test(
+  'combined live delays fit unchanged phases with measured headroom',
+  { timeout: 60000 },
+  async () => {
+    const f = formalHostFixture({
+      authMs: 2500,
+      dataMs: 350,
+      providerMs: 19000,
+      headerMs: 2900,
+      receiptMs: 2900,
+      settlementMs: 2900
+    });
+    const began = Date.now();
+    const r = await f.handle();
+    const elapsedMs = Date.now() - began;
+    assert.equal(r.status, 200);
+    assert.equal(r.body.result.kind, 'prepublish_review_candidates');
+    assert.equal(f.state.posts, 1);
+    assert.equal(f.state.settlements, 1);
+    assert.equal(f.state.authChecks, 4);
+    assert.ok(elapsedMs > 35000 && elapsedMs < 50000);
+    assert.ok(TRIAL_TIMING.totalMs - elapsedMs > 25000);
+    console.log(
+      'COMBINED_LIVE_DELAYS ' +
+        JSON.stringify({
+          elapsedMs,
+          headroomMs: TRIAL_TIMING.totalMs - elapsedMs,
+          calls: f.state.calls,
+          diagnostic: f.state.diagnostics.at(-1)
+        })
+    );
+  }
+);
 
 test(
   'Provider exceeding its20s phase is rejected and unknown outcome retains full reservation',
@@ -159,5 +215,7 @@ test('real default SDK is loaded only when needed and stays inside injected Stag
   );
   assert.equal(status, 403);
   assert.equal(result.error, 'AI_TRIAL_UNAVAILABLE');
-  assert.equal(calls, 1);
+  // The synthetic non-JWT fails signature parsing locally. Only getUser and
+  // the two RLS metadata reads use transport; no session or Provider follows.
+  assert.equal(calls, 3);
 });

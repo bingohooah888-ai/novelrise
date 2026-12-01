@@ -50,7 +50,8 @@ export function createAiRouter({
   prelimited = false,
   now = Date.now,
   onStage = () => {},
-  timing = null
+  timing = null,
+  review = null
 }) {
   if (
     typeof authorize !== 'function' ||
@@ -61,6 +62,7 @@ export function createAiRouter({
     typeof audit.record !== 'function' ||
     !providers ||
     !routes ||
+    (review !== null && typeof review !== 'function') ||
     (prelimited &&
       (prelimited !== true ||
         typeof budget.claim !== 'function' ||
@@ -304,12 +306,6 @@ export function createAiRouter({
       );
       phase(timing?.reviewMs);
       if (timing) timing.reviewDeadlineMs = deadline;
-      stage('authorization');
-      if (
-        (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
-        true
-      )
-        throw new AiRouterError('AI_ACCESS_DENIED');
       stage('audit');
       await bounded(() =>
         audit.record({
@@ -323,6 +319,22 @@ export function createAiRouter({
           outcome: 'success'
         })
       );
+      // Audit records the settled execution, not successful delivery. Observe
+      // permission AFTER this last asynchronous write so a revoke during audit
+      // cannot release a result based on its earlier authorization.
+      stage('authorization');
+      if (
+        (await bounded(() => authorize(globalThis.structuredClone(scope)))) !==
+        true
+      )
+        throw new AiRouterError('AI_ACCESS_DENIED');
+      // The connected host validates in this SAME freshly authorized delivery
+      // boundary and deadline. No reusable authorization result leaves Router.
+      let reviewed;
+      if (review) {
+        stage('validator');
+        reviewed = await bounded(() => review(result.text));
+      }
       // No provider output, manuscript, JWT or prompt is persisted/cached here.
       if (signal?.aborted || now() < started || now() >= deadline)
         throw new AiRouterError('AI_EXECUTION_INTERRUPTED');
@@ -330,7 +342,8 @@ export function createAiRouter({
         text: result.text,
         provider: route.provider,
         model: route.model,
-        cached: false
+        cached: false,
+        ...(review ? { reviewed } : {})
       };
     } catch (error) {
       onStage(null, error);

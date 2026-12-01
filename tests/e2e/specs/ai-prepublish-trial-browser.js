@@ -1,6 +1,6 @@
 // New trial UI only. All data/auth/Provider responses here are synthetic.
 import { readFile } from 'node:fs/promises';
-import { test, expect } from '@playwright/test';
+import { test, expect, chromium } from '@playwright/test';
 import { formalHostFixture } from '../../helpers/prepublish-formal-host.mjs';
 const source = await readFile(
   new globalThis.URL('../../../novelight-ai-review-result.js', import.meta.url),
@@ -25,6 +25,11 @@ async function fixture(
       return route.fulfill({
         contentType: 'text/javascript; charset=utf-8',
         body: source
+      });
+    if (url.pathname === '/leave.html')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><title>Leave fixture</title>'
       });
     if (url.pathname === '/api/staging-environment-facts')
       return route.fulfill({
@@ -216,13 +221,14 @@ test('late response after logout cannot revive trial results', async ({
 
 test.describe('phased formal host', () => {
   test.describe.configure({ retries: 0 });
-  test('27s-plus receipt path returns HTTP200 through real validator/renderer and clears selection', async ({
+  test('combined live delays leave headroom through formal host, validator, renderer and selection clearing', async ({
     page
   }, info) => {
     test.setTimeout(95000);
     const host = formalHostFixture({
       providerMs: 19000,
-      authMs: 150,
+      authMs: 2500,
+      dataMs: 350,
       headerMs: 2900,
       receiptMs: 2900,
       settlementMs: 2900
@@ -249,8 +255,11 @@ test.describe('phased formal host', () => {
       (x) => x.event === 'novelight_prepublish_trial_completed'
     );
     console.log('SYNTHETIC_HOST_TIMINGS ' + JSON.stringify(completed));
-    expect(completed.elapsedMs).toBeGreaterThan(27091);
-    expect(completed.elapsedMs).toBeLessThan(75000);
+    expect(completed.elapsedMs).toBeGreaterThan(35000);
+    expect(completed.elapsedMs).toBeLessThan(50000);
+    expect(75000 - completed.elapsedMs).toBeGreaterThan(25000);
+    // GET is an independent boundary; four fresh POST boundaries follow it.
+    expect(host.state.authChecks).toBe(5);
     expect(
       completed.timings.some(
         (x) =>
@@ -304,4 +313,70 @@ test.describe('phased formal host', () => {
       expect(host.state.posts).toBe(1);
       expect(host.state.settlements).toBe(1);
     });
+
+  test('validated result is erased on actual BFCache leave and restore without regeneration', async ({}, info) => {
+    // Playwright disables BFCache by default. This one explicit test uses
+    // installed Chrome with it enabled, without changing any other suite.
+    const browser = await chromium.launch({
+      channel: 'chrome',
+      ignoreDefaultArgs: ['--disable-back-forward-cache']
+    });
+    const use = info.project.use;
+    const context = await browser.newContext({
+      viewport: use.viewport,
+      isMobile: use.isMobile,
+      hasTouch: use.hasTouch,
+      userAgent: use.userAgent,
+      deviceScaleFactor: use.deviceScaleFactor
+    });
+    const page = await context.newPage();
+    try {
+      const host = formalHostFixture();
+      await fixture(page, { host });
+      await select(page);
+      await page
+        .getByRole('button', { name: '架空入力で公開前チェックを1回実行' })
+        .click();
+      await expect(page.locator('[data-novelight-trial-result]')).toContainText(
+        '公開前の確認候補'
+      );
+      await page.evaluate(() => {
+        globalThis.__trialRestore = {
+          persisted: false,
+          mark: 'fixture-marker'
+        };
+        const fields = [
+          ...globalThis.document.querySelectorAll('[data-ai-field]')
+        ];
+        globalThis.addEventListener('pagehide', () => {
+          globalThis.__trialRestore.cleared = fields.every(
+            (el) => el.disabled && !el.isConnected && !el.value
+          );
+        });
+        globalThis.addEventListener('pageshow', (e) => {
+          globalThis.__trialRestore.persisted = e.persisted;
+        });
+      });
+      await page.goto(origin + '/leave.html');
+      // A BFCache restore need not emit load/commit. Bound the automation wait,
+      // then require persisted:true and the original page marker, never a reload.
+      await page
+        .goBack({ waitUntil: 'commit', timeout: 5000 })
+        .catch((error) => {
+          if (error.name !== 'TimeoutError') throw error;
+        });
+      const proof = await page.evaluate(() => globalThis.__trialRestore);
+      expect(proof).toEqual({
+        persisted: true,
+        mark: 'fixture-marker',
+        cleared: true
+      });
+      await expect(page.locator('[data-novelight-trial-result]')).toHaveCount(
+        0
+      );
+      expect(host.state.posts).toBe(1);
+    } finally {
+      await browser.close();
+    }
+  });
 });

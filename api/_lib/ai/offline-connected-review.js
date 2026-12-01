@@ -213,6 +213,11 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
           audit: execution.audit,
           providers: execution.providers,
           routes: execution.routes,
+          review: (modelText) =>
+            connected.review(pinned, auth, {
+              requestHash: prepared.requestHash,
+              modelText
+            }),
           onStage: execution.onStage,
           timing,
           ...(execution.now ? { now: execution.now } : {})
@@ -230,27 +235,14 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
             }),
           true
         );
-        if (timing) deadline = timing.reviewDeadlineMs;
-        stage('authorization');
-        if (signal?.aborted || !(await bounded(authorize))) invalid();
-        stage('validator');
-        const result = await bounded(
-          () =>
-            connected.review(pinned, auth, {
-              requestHash: prepared.requestHash,
-              modelText: response.text
-            }),
-          false,
-          'validator'
-        );
         if (
           signal?.aborted ||
           isCurrent() !== true ||
-          now() >= deadline ||
+          now() >= (timing?.reviewDeadlineMs ?? absolute) ||
           now() >= absolute
         )
           invalid();
-        return result;
+        return response.reviewed;
       } catch (error) {
         execution.onStage?.(null, error);
         invalid();

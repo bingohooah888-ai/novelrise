@@ -36,3 +36,14 @@ CIは既存の使い捨てPostgreSQLで専用scopeの正常予約／claim・通�
 - 診断に許可リストの段階別経過msを追加する。`settlement` は正式精算RPC、`finalization` はreceipt＋精算promise全体の待機時間。非同期処理の測定は重複するため単純合算しない。記録は最大64件、本文・JWT・秘密値・raw回答・任意の例外文字列は含めない。
 - 非課金一貫検証は実際の正式host、owner/session Reader、Router、Provider adapter、receipt recorder、validator、既存画面コードを使用する。外部Auth・DB・Provider境界だけを合成データへ差し替え、実JWT／実RLS／実AIの合格とは扱わない。Provider約19秒＋各DB要求2.9秒＋認証待機で27秒超となる成功、HTTP200、validator、表示・対象変更／logout／pagehide時の消去を確認する。期限を超えたProviderは成功にせず、未知の結果の全額予約を保持する。
 - 実AI・Preview・実DB・資格変更なし。通常STOP／予算0／scope無効を維持し、正式AI0/33・Staging入力28/33・一般Gate A NO-GOを変更しない。次の有料試験には新候補CIとこの非課金一貫検証の合格、および新しい操作ID・資格1件・Preview1回等の別途限定承認が必要。
+
+## 第3回の送信準備期限と全経路の集約（2026-12-01）
+
+- 実証基準 `89683adde793fc8118346640cec3e9ca994f708e` の第3回は `claim / AI_EXECUTION_INTERRUPTED / 21751ms`。Router内の認可6207ms＋予約280ms＋再認可8143ms＋claim371msが15,001msとなり、Provider段階へ到達前に拒否した。receiptなしの `4e937333-1a31-4bb2-87bb-b77c3e4187ce` は250円予約・永続claimを保持。精算済み既存2件も保持し、直接変更・削除・再送しない。前回245/501tokenと$0.0006502は公式使用量・支出と一致したが、第3回の追加使用量は集計時点で未反映であり最終課金0を断定しない。
+- 対症的な期限延長は行わない。12／15／20／10／15秒、絶対75秒、cleanup10秒、DB3秒、Vercel90秒、画面95秒を維持する。固定架空入力のため不要な全話カタログ・タイトル・原稿読み取りを、正式hostの実JWT/RLSによる作品5991・話8151の所有者メタデータ確認へ置き換える。
+- GETは独立して認可する。POSTは入力取得、予約前、送信直前、結果返却前の4境界でそれぞれ新しい利用者・署名済みclaims・RLS所有者を確認し、その読み取り後に既存private session照合で失効と期限を検証する。同じ境界の独立した読み取りだけを並列化し、他の境界・request・GETの認可結果を再利用しない。Freeで利用可能なprepublish-checkだけの限定hostであり、一般Readerや他機能のプラン制限は変更しない。
+- Routerの精算後処理内へ既存validatorをまとめ、監査通信後に最新認可を取り直してから検証・返却する。監査は精算済み実行の記録であり配信成功の証拠ではない。監査中の失効でも配信拒否する。通常のReaderは自身の再取得・ハッシュ照合を維持し、raw回答はhost外へ返さない。
+- 合成の外部境界呼び出しを同じ成功経路で計測：getUser33→4、getClaims22→4、REST/RPC63→20、合計118→28（90削減）。getClaimsはSDKによりローカル署名検証となるため、118件を実ネットワーク要求数と呼ばない。ネットワークを伴うgetUserとREST/RPCは96→24。実Stagingの削減時間・成功は未実証。
+- 過去の遅延を組み合わせた新しい非課金検証：Auth各2.5秒、読取/RPC各350ms、Provider19秒、header/terminal receipt/正式精算各2.9秒。正式hostのPC40,658ms・モバイル40,657ms、絶対75秒まで34秒超の余裕。HTTP200・実装validator・既存renderer・対象変更／logout／pagehide・実BFCache復元後消去を確認。外部境界は合成であり実JWT・実RLS・実AI合格には加算しない。BFCacheはpersisted:trueと同じページのマーカーで確認し、load待機や単なるページ再読込で代用しない。
+- 失効・所有者変更は次の境界で拒否し、STOPはclaim後でも送信直前照合で拒否。切断・20秒超・scope/絶対期限・空回答・receipt/精算拒否・重複は安全側へ停止し、未知の予約を返金せず再試行しない。既存3台帳・250円予約・永続claimを含め、実DB・資格・Preview・設定・追加購入・実AIの変更は今回0件。
+- 残工程は、候補CI後の代表限定実環境のHTTP200／実回答validator／正式表示／消去／正式精算／公式課金照合。成立後は共通安全経路の証拠を再利用し、32テキスト機能は固有の認可・入力境界・schema/validator・結果表示・料金条件を機能群でまとめて検証する。共通安全試験を32回繰り返さない。読者4機能、読者層分析の成功入力、Premium固有条件、画像最大料金は別の不足条件として保持し、代表試験の前提にしない。一般Gate A NO-GO、Staging入力28/33、正式AI0/33を維持する。
