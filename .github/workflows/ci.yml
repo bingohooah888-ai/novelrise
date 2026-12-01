@@ -321,10 +321,6 @@ jobs:
         working-directory: tests/e2e
         run: npm ci
 
-      - name: Install locked application dependencies for formal host tests
-        if: matrix.name == 'async-ui'
-        run: npm ci --ignore-scripts
-
       - name: Install Playwright ffmpeg for failure video
         working-directory: tests/e2e
         run: npx playwright install ffmpeg

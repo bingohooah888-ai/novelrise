@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { formalHostFixture } from './helpers/prepublish-formal-host.mjs';
 import { TRIAL_TIMING } from '../api/_lib/ai/prepublish-trial.js';
+import { createPrepublishTrialHandler } from '../api/ai-prepublish-trial.js';
 
 test('formal host completes validator with one reservation, claim, receipt, settlement and fresh authorization', async () => {
   const f = formalHostFixture();
@@ -113,4 +114,50 @@ test('phase, absolute, cleanup, deployment and browser limits agree', async () =
     'utf8'
   );
   assert.match(screen, /AbortSignal\.timeout\(95000\)/);
+});
+
+test('real default SDK is loaded only when needed and stays inside injected Staging transport', async () => {
+  const f = formalHostFixture();
+  let calls = 0,
+    status;
+  const handler = createPrepublishTrialHandler({
+    env: f.env,
+    logDiagnostic: () => {},
+    fetchImpl: async (url) => {
+      calls++;
+      assert.equal(
+        new globalThis.URL(url).origin,
+        'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
+      );
+      return new globalThis.Response(
+        JSON.stringify({ message: 'synthetic unauthorized' }),
+        { status: 401, headers: { 'content-type': 'application/json' } }
+      );
+    }
+  });
+  const res = {
+    setHeader() {},
+    status(value) {
+      status = value;
+      return this;
+    },
+    json(value) {
+      return value;
+    }
+  };
+  const result = await handler(
+    {
+      method: 'GET',
+      headers: {
+        host: 'novelrise-fixture.vercel.app',
+        origin: 'https://novelrise-fixture.vercel.app',
+        'x-novelight-prepublish-trial': '1',
+        authorization: 'Bearer synthetic-browser-token'
+      }
+    },
+    res
+  );
+  assert.equal(status, 403);
+  assert.equal(result.error, 'AI_TRIAL_UNAVAILABLE');
+  assert.equal(calls, 1);
 });

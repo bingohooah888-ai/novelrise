@@ -1,4 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
 import {
   applyAdminSecurityHeaders,
   isSameOriginRequest
@@ -73,7 +72,7 @@ export function trialFailureDiagnostic(stage, error, elapsedMs, timings = []) {
 
 export function createPrepublishTrialHandler({
   env = process.env,
-  createClientImpl = createClient,
+  createClientImpl = null,
   fetchImpl = globalThis.fetch,
   now = Date.now,
   logDiagnostic = (event) => console.error(JSON.stringify(event))
@@ -154,19 +153,20 @@ export function createPrepublishTrialHandler({
         failure = trialFailureDiagnostic(stage, error, now() - started);
     };
     try {
-      const author = createClientImpl(STAGING, env.SUPABASE_PUBLISHABLE_KEY, {
+      // Keep the existing SDK as the real default. Injected offline boundaries
+      // do not load an unused SDK, and default-OFF requests need no client.
+      const clientFactory =
+        createClientImpl ||
+        (await import('@supabase/supabase-js')).createClient;
+      const author = clientFactory(STAGING, env.SUPABASE_PUBLISHABLE_KEY, {
         ...options,
         global: {
           ...options.global,
           headers: { Authorization: 'Bearer ' + token }
         }
       });
-      const service = createClientImpl(
-        STAGING,
-        env.SUPABASE_SECRET_KEY,
-        options
-      );
-      const financial = createClientImpl(STAGING, env.SUPABASE_SECRET_KEY, {
+      const service = clientFactory(STAGING, env.SUPABASE_SECRET_KEY, options);
+      const financial = clientFactory(STAGING, env.SUPABASE_SECRET_KEY, {
         ...options,
         global: {
           fetch: (url, args) =>
