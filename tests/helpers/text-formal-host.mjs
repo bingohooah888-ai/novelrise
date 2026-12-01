@@ -150,7 +150,8 @@ export function textFormalHostFixture({
                 user_day_cap_micros: 250000000,
                 user_month_cap_micros: 250000000,
                 global_day_cap_micros: 250000000,
-                global_month_cap_micros: 250000000
+                global_month_cap_micros:
+                  mode === 'excess-batch-cap' ? 338886260 : 250000000
               }
             };
           if (table === 'novelight_ai_usage_requests') {

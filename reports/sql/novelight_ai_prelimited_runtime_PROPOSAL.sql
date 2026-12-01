@@ -34,6 +34,13 @@ begin
   perform pg_catalog.pg_advisory_xact_lock(471927,20261027);
   select * into v_config from public.novelight_ai_runtime_settings where singleton=1 for update;
   if not found or v_config.enabled is not true then return null; end if;
+  -- Limited text rollout: enforce the proved 0.90USD batch bound UNDER the
+  -- same lock as admission. The host also checks this immediately pre-send.
+  -- These accounting units are not a statement of actual FX or JPY billing.
+  if v_config.user_day_cap_micros>338886259
+    or v_config.user_month_cap_micros>338886259
+    or v_config.global_day_cap_micros>338886259
+    or v_config.global_month_cap_micros>338886259 then return null; end if;
   -- Operation idempotency has no midnight/month reset.
   if exists(select 1 from public.novelight_ai_usage_requests
     where actor_id=p_actor_id and request_hash=p_request_hash) then return null; end if;

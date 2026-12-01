@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { AI_FEATURES } from '../api/_lib/ai/registry.js';
+import { TEXT_BATCH_BUDGET } from '../api/_lib/ai/prepublish-trial-provider.js';
 import {
   AI_TEXT_CONTRACTS,
   createOfflineConnectedReview
@@ -34,6 +35,42 @@ test('E2E-only dependency environment can load the real host with mocked clients
     { encoding: 'utf8', timeout: 5000 }
   );
   assert.equal(result.trim(), 'PASS');
+});
+
+test('limited batch cap derives 0.90USD from the existing atomic reservation and conservative charges', () => {
+  const b = TEXT_BATCH_BUDGET;
+  const maxNanoUSD = 922000n * 500n + 4096n * 1800n;
+  const hold = ((maxNanoUSD * 11n + 9n) / 10n + 999n) / 1000n;
+  assert.equal(hold, BigInt(b.providerHoldMicroUSD));
+  assert.ok(254100000n >= 231n * 550000n);
+  assert.equal(457380000n, 231n * 1980000n);
+  assert.equal(
+    BigInt(b.maxRuntimeCapMicros - b.reservationMicros),
+    BigInt(b.maxMicroUSD - b.providerHoldMicroUSD) * BigInt(b.coefficientRatio)
+  );
+  assert.ok(b.maxRuntimeCapMicros < 2 * b.reservationMicros);
+});
+
+test('actual text host refuses dispatch when any SQL cap exceeds the proved batch bound', async () => {
+  const f = textFormalHostFixture({ mode: 'excess-batch-cap' });
+  const request = {
+    featureKey: 'title-synopsis-ab',
+    selection: selections['title-synopsis-ab'],
+    consent: true
+  };
+  const p = await f.handle({ action: 'prepare', ...request });
+  assert.equal(p.status, 200);
+  const r = await f.handle({
+    action: 'execute',
+    ...request,
+    operationId: p.body.operationId,
+    sourceHash: p.body.sourceHash
+  });
+  assert.equal(r.status, 503);
+  assert.equal(f.state.posts, 0);
+  assert.equal(f.state.settlements, 0);
+  assert.equal(f.state.ledger.status, 'reserved');
+  assert.equal(f.state.ledger.dispatch_claimed, true);
 });
 
 test('32 contracts resolve existing audience adapters and expected kinds (routing, not live authorization evidence)', async () => {

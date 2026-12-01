@@ -20,6 +20,11 @@ begin
   if public.novelight_ai_reserve_usage('77777777-7777-4777-8777-777777777771','prepublish-check',null,1,repeat('a',64)) is not null
   then raise exception 'STOP admitted reserve'; end if;
   update public.novelight_ai_runtime_settings set enabled=true,
+    user_day_cap_micros=338886259,user_month_cap_micros=338886259,
+    global_day_cap_micros=338886259,global_month_cap_micros=338886260 where singleton=1;
+  if public.novelight_ai_reserve_usage('77777777-7777-4777-8777-777777777771','prepublish-check',null,250000000,repeat('e',64)) is not null
+  then raise exception 'Oversized batch cap admitted reservation'; end if;
+  update public.novelight_ai_runtime_settings set enabled=true,
     user_day_cap_micros=1000,user_month_cap_micros=1000,
     global_day_cap_micros=1000,global_month_cap_micros=1000 where singleton=1;
   a:=public.novelight_ai_reserve_usage('77777777-7777-4777-8777-777777777771','prepublish-check',null,600,repeat('a',64));

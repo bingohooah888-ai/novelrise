@@ -2,6 +2,16 @@
 // No credential, prompt or response is persisted by this module.
 import { createHash } from 'node:crypto';
 import { requireAiFeature } from './registry.js';
+// Limited text rollout only; derived from the existing maximum quote, not FX.
+// A 250JPY reservation and these four atomic SQL caps allow only one pending
+// request. Known settlements consume the same caps before the next admission.
+export const TEXT_BATCH_BUDGET = Object.freeze({
+  maxMicroUSD: 900000,
+  providerHoldMicroUSD: 515211,
+  coefficientRatio: 231,
+  reservationMicros: 250000000,
+  maxRuntimeCapMicros: 338886259
+});
 export const operationHash = (actorId, operationId) =>
   createHash('sha256')
     .update(JSON.stringify({ actorId, operationId: operationId.toLowerCase() }))
@@ -65,7 +75,14 @@ export function createExistingClaimVerifier({
             'user_month_cap_micros',
             'global_day_cap_micros',
             'global_month_cap_micros'
-          ].every((k) => Number(settings.data[k]) > 0)
+          ].every((k) => {
+            const cap = Number(settings.data[k]);
+            return (
+              Number.isSafeInteger(cap) &&
+              cap > 0 &&
+              cap <= TEXT_BATCH_BUDGET.maxRuntimeCapMicros
+            );
+          })
         );
       }
       let timer;
