@@ -26,7 +26,16 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
   </header>
 
   <main id="main-content" tabindex="-1">
-    <section class="contest-hero">
+    <section class="contest-reader-hero" id="contestReaderHero" aria-labelledby="contestReaderTitle" hidden>
+      <div class="contest-shell contest-reader-hero-inner">
+        <h1 id="contestReaderTitle" class="contest-sr-only">第1回 星灯祭 開催中</h1>
+        <a class="contest-reader-hero-link" href="#entries" aria-label="星灯祭の参加作品を読みにいく">
+          <img src="/assets/home/starfestival_hero_1600x900.webp" width="1600" height="900" alt="第1回 星灯祭 開催中。あなたの読書が、物語の未来を照らす。12月1日〜31日。作品を読みにいく。" decoding="async" loading="eager">
+        </a>
+        <p>気になる物語を、最初の1話から。会員登録なしでも無料で読めます。</p>
+      </div>
+    </section>
+    <section class="contest-hero" id="contestLegacyHero">
       <div class="contest-hero-light" aria-hidden="true"></div>
       <div class="contest-hero-inner">
         <span class="contest-eyebrow">NOVELIGHT CONTEST / 2026年12月</span>
@@ -34,8 +43,8 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
         <h1>第1回 星灯祭</h1>
         <p class="contest-hero-lead">NOVELIGHT 第1回 星灯祭。読者に届き、続きを読みたいと思わせた物語が、上位を目指せる31日間。</p>
         <div class="contest-hero-actions">
-          <a class="contest-button contest-button-primary" href="#enter">作品をエントリーする</a>
-          <a class="contest-button contest-button-secondary" href="#entries" id="contestBrowseLink">参加作品を見る</a>
+          <a class="contest-button contest-button-primary" href="#entries" id="contestBrowseLink">参加作品を見る</a>
+          <a class="contest-button contest-button-secondary" href="#enter" id="contestEnterLink" hidden>作品をエントリーする</a>
         </div>
         <div class="contest-hero-dates">
           <span><strong>応募締切</strong><time datetime="2026-11-30T23:59:59+09:00">11月30日（月）23:59</time></span>
@@ -44,80 +53,12 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
       </div>
     </section>
 
-    <section class="contest-prize-section" aria-labelledby="prizeTitle">
-      <div class="contest-shell contest-prize-layout">
-        <div>
-          <p class="contest-kicker">AWARDS</p>
-          <h2 id="prizeTitle">1pt以上の上位5作品に、<span>それぞれ1万円。</span></h2>
-          <p>有効得点1pt以上が受賞条件です。対象作品が5作品未満なら受賞数も減ります。5位境界の同点作品は同順位としてすべて受賞できます。</p>
-        </div>
-        <div class="contest-prize-visual">
-          <small>AWARD PER WINNING WORK</small>
-          <strong>¥10,000</strong>
-          <span>得点1pt以上の入賞作品に</span>
-        </div>
-      </div>
-    </section>
-
-    <section class="contest-shell contest-section" id="rules" aria-labelledby="rulesTitle">
-      <p class="contest-kicker">HOW TO WIN</p>
-      <h2 id="rulesTitle">読まれた深さが、ポイントになる。</h2>
-      <p class="contest-section-copy">通常の読書と共通の有効読書判定を満たした話が対象です。同じ読者が1作品で有効読了した<strong>異なる話数と合計本文文字数の両方</strong>によって得点が変わり、最も高い到達段階のポイントだけを採用します。</p>
-      <div class="contest-points-grid">
-        <article class="contest-points-card">
-          <span class="contest-points-level">STEP 01</span>
-          <h3>3話以上</h3>
-          <strong>1<span>pt</span></strong>
-          <p>有効読了した本文合計1,500文字以上</p>
-        </article>
-        <article class="contest-points-card">
-          <span class="contest-points-level">STEP 02</span>
-          <h3>5話以上</h3>
-          <strong>3<span>pt</span></strong>
-          <p>有効読了した本文合計3,000文字以上</p>
-        </article>
-        <article class="contest-points-card">
-          <span class="contest-points-level">STEP 03</span>
-          <h3>10話以上</h3>
-          <strong>5<span>pt</span></strong>
-          <p>有効読了した本文合計6,000文字以上</p>
-        </article>
-      </div>
-      <p class="contest-note">本文200文字未満の話は話数・文字数のどちらにも含めません。ログインしていない読者も対象です。1読者・1作品あたり最大5pt。同じ話の読み直しは加算されず、文字数水増しなど不正が疑われる記録は運営審査の対象になります。</p>
-    </section>
-
-    <section class="contest-section contest-enroll-section" id="enter" aria-labelledby="enterTitle">
-      <div class="contest-shell contest-enroll-inner">
-        <div class="contest-section-heading">
-          <div>
-            <p class="contest-kicker">FOR AUTHORS</p>
-            <h2 id="enterTitle">あなたの物語を、届けよう。</h2>
-            <p class="contest-section-copy">応募できるのは<strong>公開済み10話以上の全年齢・R15作品</strong>（人間執筆またはAI補助）。R18・AI生成主体の作品は対象外です。作者1人1作品、既存作品も参加できます。</p>
-          </div>
-          <a href="my-novels.html" class="contest-text-link">自分の作品ページから応募 →</a>
-        </div>
-        <div class="contest-enroll-panel">
-          <div class="contest-panel-title">
-            <h3>エントリー作品を選択</h3>
-            <span id="entryPhaseNote">受付状況を確認しています…</span>
-          </div>
-          <div id="contestLoginPrompt" class="contest-login-prompt" hidden>
-            <p>作品をエントリーするには、作者アカウントでログインしてください。</p>
-            <a class="contest-button contest-button-primary" href="login.html?redirect=contest.html">ログインしてエントリー</a>
-            <a class="contest-text-link" href="signup.html">新規会員登録</a>
-          </div>
-          <div id="contestEnrollment" class="contest-enroll-works" aria-live="polite"></div>
-          <p class="contest-note">コンテスト終了まで公開10話以上を維持してください。締切後の作品変更・取消はできません。応募時には正式な応募要項への同意が必要です。</p>
-        </div>
-      </div>
-    </section>
-
     <section class="contest-shell contest-section" id="entries" aria-labelledby="entriesTitle">
       <div class="contest-section-heading">
         <div>
-          <p class="contest-kicker">ENTRIES</p>
-          <h2 id="entriesTitle">エントリー作品一覧</h2>
-          <p class="contest-section-copy" id="contestEntriesIntro">応募受付中はエントリー作品の情報を先行公開します。星灯祭の読書リンクは12月1日の開幕後からご利用いただけます。</p>
+          <p class="contest-kicker">DISCOVER STORIES</p>
+          <h2 id="entriesTitle">参加作品</h2>
+          <p class="contest-section-copy" id="contestEntriesIntro">参加作品を読み込んでいます…</p>
         </div>
         <p id="entryCount" class="contest-entry-count" aria-live="polite"></p>
       </div>
@@ -145,6 +86,48 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
       <ol id="contestRankingList" class="contest-ranking-list" aria-live="polite"></ol>
     </section>
 
+    <section class="contest-prize-section" aria-labelledby="prizeTitle">
+      <div class="contest-shell contest-prize-layout">
+        <div>
+          <p class="contest-kicker">AWARDS</p>
+          <h2 id="prizeTitle">1pt以上の上位5作品に、<span>それぞれ1万円。</span></h2>
+          <p>有効得点1pt以上が受賞条件です。対象作品が5作品未満なら受賞数も減ります。5位境界の同点作品は同順位としてすべて受賞できます。</p>
+        </div>
+        <div class="contest-prize-visual">
+          <small>AWARD PER WINNING WORK</small>
+          <strong>¥10,000</strong>
+          <span>得点1pt以上の入賞作品に</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="contest-shell contest-section" id="rules" aria-labelledby="rulesTitle">
+      <p class="contest-kicker">HOW TO WIN</p>
+      <h2 id="rulesTitle">あなたの読書が、作品のポイントになる。</h2>
+      <p class="contest-section-copy">特別な投票は不要です。気になる作品を読むだけで応援できます。通常の読書と共通の有効読書判定を満たした話が対象です。同じ読者が1作品で有効読了した<strong>異なる話数と合計本文文字数の両方</strong>によって得点が変わり、最も高い到達段階のポイントだけを採用します。</p>
+      <div class="contest-points-grid">
+        <article class="contest-points-card">
+          <span class="contest-points-level">STEP 01</span>
+          <h3>3話以上</h3>
+          <strong>1<span>pt</span></strong>
+          <p>有効読了した本文合計1,500文字以上</p>
+        </article>
+        <article class="contest-points-card">
+          <span class="contest-points-level">STEP 02</span>
+          <h3>5話以上</h3>
+          <strong>3<span>pt</span></strong>
+          <p>有効読了した本文合計3,000文字以上</p>
+        </article>
+        <article class="contest-points-card">
+          <span class="contest-points-level">STEP 03</span>
+          <h3>10話以上</h3>
+          <strong>5<span>pt</span></strong>
+          <p>有効読了した本文合計6,000文字以上</p>
+        </article>
+      </div>
+      <p class="contest-note">本文200文字未満の話は話数・文字数のどちらにも含めません。ログインしていない読者も対象です。1読者・1作品あたり最大5pt。同じ話の読み直しは加算されず、文字数水増しなど不正が疑われる記録は運営審査の対象になります。</p>
+    </section>
+
     <section class="contest-timeline">
       <div class="contest-shell">
         <p class="contest-kicker">RANKING SCHEDULE</p>
@@ -155,12 +138,38 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
           <div><small>第3回</small><strong>12月22日</strong><span>正午12:00 更新</span></div>
           <div><small>最終順位発表</small><strong>2027年1月1日以降</strong><span>12月31日終了・審査後に発表</span></div>
         </div>
-        <p class="contest-note">中間ランキングは12月7日から12月31日まで表示を継続します。発表回ごとの順位・得点を次回更新まで固定します。表示機能は開催準備の後続工程で公開します。</p>
+        <p class="contest-note">中間ランキングは12月7日から12月31日まで表示を継続します。発表回ごとの順位・得点を次回更新まで固定します。公開済みの順位はこのページで確認できます。</p>
+      </div>
+    </section>
+
+    <section class="contest-section contest-enroll-section" id="enter" aria-labelledby="enterTitle" hidden>
+      <div class="contest-shell contest-enroll-inner">
+        <div class="contest-section-heading">
+          <div>
+            <p class="contest-kicker">FOR AUTHORS</p>
+            <h2 id="enterTitle">あなたの物語を、届けよう。</h2>
+            <p class="contest-section-copy">応募できるのは<strong>公開済み10話以上の全年齢・R15作品</strong>（人間執筆またはAI補助）。R18・AI生成主体の作品は対象外です。作者1人1作品、既存作品も参加できます。</p>
+          </div>
+          <a href="my-novels.html" class="contest-text-link">自分の作品ページから応募 →</a>
+        </div>
+        <div class="contest-enroll-panel">
+          <div class="contest-panel-title">
+            <h3>エントリー作品を選択</h3>
+            <span id="entryPhaseNote">受付状況を確認しています…</span>
+          </div>
+          <div id="contestLoginPrompt" class="contest-login-prompt" hidden>
+            <p>作品をエントリーするには、作者アカウントでログインしてください。</p>
+            <a class="contest-button contest-button-primary" href="login.html?redirect=contest.html">ログインしてエントリー</a>
+            <a class="contest-text-link" href="signup.html">新規会員登録</a>
+          </div>
+          <div id="contestEnrollment" class="contest-enroll-works" aria-live="polite"></div>
+          <p class="contest-note">コンテスト終了まで公開10話以上を維持してください。締切後の作品変更・取消はできません。応募時には正式な応募要項への同意が必要です。</p>
+        </div>
       </div>
     </section>
 
     <section class="contest-shell contest-footnote">
-      <p>参加・読書は無料です。受賞連絡はNOVELIGHT登録メールに送信し、受賞者は通知から1か月以内に返信してください。賞金は返信受信から1か月以内に楽天銀行から国内銀行口座へ振り込み、手数料は運営が負担します。ご参加には公式応募要項への明示同意が必要です。<a href="/contest-terms">正式応募要項</a>、<a href="terms.html">利用規約</a>と<a href="content-guidelines.html">投稿ガイドライン</a>もご確認ください。</p>
+      <p>参加・読書は無料です。応募受付は11月30日（月）23:59に終了しました。受賞連絡はNOVELIGHT登録メールに送信し、受賞者は通知から1か月以内に返信してください。賞金は返信受信から1か月以内に楽天銀行から国内銀行口座へ振り込み、手数料は運営が負担します。ご参加には公式応募要項への明示同意が必要です。<a href="/contest-terms">正式応募要項</a>、<a href="terms.html">利用規約</a>と<a href="content-guidelines.html">投稿ガイドライン</a>もご確認ください。</p>
     </section>
   </main>
 

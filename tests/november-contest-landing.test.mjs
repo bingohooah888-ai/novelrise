@@ -217,6 +217,25 @@ function makeContestGalleryBrowser(status, total = 8, signedIn = false) {
         return { data: { session }, error: null };
       }
     },
+    from(table) {
+      assert.equal(table, 'novels');
+      return {
+        select(columns) {
+          assert.equal(columns, 'id,thumbnail_url');
+          return this;
+        },
+        in(column, ids) {
+          assert.equal(column, 'id');
+          this.ids = ids;
+          return this;
+        },
+        async eq(column, value) {
+          assert.equal(column, 'status');
+          assert.equal(value, 'published');
+          return { data: this.ids.map(id => ({ id, thumbnail_url: 'https://example.test/' + id + '.webp' })), error: null };
+        }
+      };
+    },
     async rpc(name, params) {
       requests.push({ name, params });
       if (name === 'novelight_public_contest_rankings') {
@@ -303,7 +322,9 @@ test('active contest restores links for entered works', async () => {
   for (const card of cards) {
     const link = card.children.find((part) => part.tagName === 'A');
     assert.match(link.href, /^novel\.html\?id=\d+$/);
-    assert.equal(link.textContent, '作品を読む →');
+    assert.equal(link.className, 'contest-entry-card-link');
+    assert.equal(link.children[0].children[0].tagName, 'IMG');
+    assert.equal(link.children[1].children.at(-1).textContent, '作品を読む →');
   }
   assert.equal(gallery.ids.get('contestMoreButton').hidden, true);
 });
@@ -344,4 +365,29 @@ test('guest sees login prompt without mounting author enrollment', async () => {
   await nextTick();
   assert.equal(gallery.ids.get('contestLoginPrompt').hidden, false);
   assert.equal(gallery.mounted.length, 0);
+});
+
+test('active gallery samples five and expands all without duplicates', async () => {
+  const gallery = makeContestGalleryBrowser('active', 35);
+  await nextTick();
+  const entries = gallery.ids.get('contestEntries');
+  const more = gallery.ids.get('contestMoreButton');
+  assert.equal(entries.children.length, 5);
+  assert.equal(more.hidden, false);
+  const first = entries.children.map(card => card.children[0].href);
+  assert.equal(new Set(first).size, 5);
+  assert.equal(gallery.ids.get('contestReaderHero').hidden, false);
+  assert.equal(gallery.ids.get('enter').hidden, true);
+  await more.listeners.click();
+  assert.equal(entries.children.length, 35);
+  assert.equal(new Set(entries.children.map(card => card.children[0].href)).size, 35);
+  assert.deepEqual(entries.children.slice(0, 5).map(card => card.children[0].href), first);
+  assert.equal(more.hidden, true);
+});
+
+test('reader gallery is before the prize and rules and uses the existing artwork', () => {
+  assert.ok(page.indexOf('id="entries"') < page.indexOf('id="rules"'));
+  assert.ok(page.indexOf('id="entries"') < page.indexOf('id="prizeTitle"'));
+  assert.ok(page.includes('/assets/home/starfestival_hero_1600x900.webp'));
+  assert.match(css, /grid-template-columns:repeat\(5,minmax\(0,1fr\)\)/);
 });

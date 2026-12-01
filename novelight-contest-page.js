@@ -30,6 +30,8 @@
   let requestRevision = 0;
   let rankRevision = 0;
   let currentStatus = 'draft';
+  let activeWorks = null;
+  let authorEnrollmentLoaded = false;
 
   function storedHideR15() {
     try {
@@ -108,6 +110,70 @@
     return ['active', 'review', 'finalized'].includes(status);
   }
 
+  function shuffleWorks(works) {
+    const result = [...works];
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  }
+
+  async function withOfficialThumbnails(works) {
+    if (!works.length) return works;
+    try {
+      const ids = works.map(work => String(work.novel_id));
+      const { data, error } = await client.from('novels')
+        .select('id,thumbnail_url').in('id', ids).eq('status', 'published');
+      if (error) throw error;
+      const thumbnails = new Map((data || []).map(row => [String(row.id), row.thumbnail_url]));
+      return works.map(work => ({
+        ...work,
+        thumbnail_url: thumbnails.get(String(work.novel_id)) || null
+      }));
+    } catch {
+      return works;
+    }
+  }
+
+  function entryCover(work) {
+    const cover = document.createElement('div');
+    cover.className = 'contest-entry-cover';
+    const placeholder = document.createElement('div');
+    placeholder.className = 'contest-entry-cover-placeholder';
+    placeholder.textContent = '✦';
+    placeholder.setAttribute('aria-hidden', 'true');
+    const url = String(work.thumbnail_url || '').trim();
+    if (/^https:\/\//i.test(url)) {
+      const image = document.createElement('img');
+      image.className = 'contest-entry-cover-image';
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.addEventListener('error', () => cover.replaceChildren(placeholder), { once: true });
+      image.src = url;
+      cover.append(image);
+    } else {
+      cover.append(placeholder);
+    }
+    return cover;
+  }
+
+  function updateReaderLayout(status) {
+    const readerHero = document.getElementById('contestReaderHero');
+    const legacyHero = document.getElementById('contestLegacyHero');
+    const enroll = document.getElementById('enter');
+    const enterLink = document.getElementById('contestEnterLink');
+    if (readerHero) readerHero.hidden = status !== 'active';
+    if (legacyHero) legacyHero.hidden = status === 'active';
+    if (enroll) enroll.hidden = status !== 'registration';
+    if (enterLink) enterLink.hidden = status !== 'registration';
+    if (status === 'registration' && !authorEnrollmentLoaded) {
+      authorEnrollmentLoaded = true;
+      void loadAuthorEnrollment();
+    }
+  }
+
   function entryCard(work, readingOpen) {
     const article = document.createElement('article');
     article.className = 'contest-entry-card';
@@ -137,11 +203,18 @@
 
     if (readingOpen) {
       const link = document.createElement('a');
-      link.className = 'contest-entry-card-action';
+      article.className += ' contest-entry-card-reader';
+      link.className = 'contest-entry-card-link';
       link.href = 'novel.html?id=' + encodeURIComponent(work.novel_id);
-      link.textContent = '作品を読む →';
       link.setAttribute('aria-label', title.textContent + 'を読む');
-      article.append(tags, title, link);
+      const copy = document.createElement('div');
+      copy.className = 'contest-entry-card-copy';
+      const action = document.createElement('span');
+      action.className = 'contest-entry-card-action';
+      action.textContent = '作品を読む →';
+      copy.append(title, tags, action);
+      link.append(entryCover(work), copy);
+      article.append(link);
     } else {
       const notice = document.createElement('span');
       notice.className = 'contest-entry-card-action contest-entry-card-prestart';
@@ -158,14 +231,24 @@
     more.disabled = true;
     if (reset) {
       offset = 0;
+      activeWorks = null;
       entriesEl.replaceChildren();
     }
 
     try {
+      if (!reset && activeWorks) {
+        const rest = await withOfficialThumbnails(activeWorks.slice(offset));
+        if (myRevision !== requestRevision) return;
+        for (const work of rest) entriesEl.append(entryCard(work, true));
+        offset = activeWorks.length;
+        more.hidden = true;
+        return;
+      }
+      const includeR15 = !storedHideR15();
       const { data, error } = await client.rpc(endpoint, {
         p_limit: PAGE_SIZE,
         p_offset: offset,
-        p_include_r15: !storedHideR15()
+        p_include_r15: includeR15
       });
       if (myRevision !== requestRevision) return;
       if (error) throw error;
@@ -175,15 +258,40 @@
 
       currentStatus = data.contest_status;
       const readingOpen = contestReadingOpen(currentStatus);
+      updateReaderLayout(currentStatus);
       statusEl.textContent = stateText[currentStatus] || '開催情報を確認中';
       browseLink.textContent = readingOpen ? '参加作品を読む' : '参加作品を見る';
       entriesTitle.textContent = readingOpen ? '参加作品を読む' : 'エントリー作品一覧';
       entriesIntro.textContent = readingOpen
-        ? '知名度に関係なく、気になる物語の最初の1話から。'
+        ? '参加作品からランダムに5作品をご紹介。もっと見ると、すべての参加作品をご覧いただけます。'
         : '応募受付中はエントリー作品の情報を先行公開します。星灯祭の読書リンクは12月1日の開幕後からご利用いただけます。';
       void loadPublishedRanking();
       const total = Math.max(0, Number(data.total_entries) || 0);
-      const works = data.entries;
+      let works = data.entries;
+      if (readingOpen && reset) {
+        const all = [...works];
+        while (all.length < total) {
+          const page = await client.rpc(endpoint, {
+            p_limit: 48,
+            p_offset: all.length,
+            p_include_r15: includeR15
+          });
+          if (myRevision !== requestRevision) return;
+          if (page.error || !page.data?.ok ||
+              page.data.contest_status !== currentStatus ||
+              Number(page.data.total_entries) !== total ||
+              !Array.isArray(page.data.entries) || !page.data.entries.length) {
+            throw new Error('contest_catalog_changed');
+          }
+          all.push(...page.data.entries);
+        }
+        if (all.length !== total || new Set(all.map(work => String(work.novel_id))).size !== total) {
+          throw new Error('contest_catalog_changed');
+        }
+        activeWorks = shuffleWorks(all);
+        works = await withOfficialThumbnails(activeWorks.slice(0, 5));
+        if (myRevision !== requestRevision) return;
+      }
 
       countEl.textContent = total > 0 ? total.toLocaleString('ja-JP') + '作品が参加中' : '';
 
@@ -200,11 +308,16 @@
       }
 
       offset += works.length;
+      more.textContent = 'もっと見る';
       more.hidden = offset >= total || works.length === 0;
     } catch (error) {
       if (myRevision !== requestRevision) return;
       console.warn('Contest catalog unavailable', error?.code || '');
-      if (reset) entriesEl.replaceChildren();
+      if (reset) {
+        entriesEl.replaceChildren();
+        activeWorks = null;
+        offset = 0;
+      }
       ++rankRevision;
       if (rankSection) rankSection.hidden = true;
       if (!entriesEl.children.length) {
@@ -268,11 +381,11 @@
   }
 
   more.addEventListener('click', async () => {
+    const retry = more.textContent === '再読み込みする';
     more.textContent = 'もっと見る';
-    await loadEntries(false);
+    await loadEntries(retry);
   });
 
   void NovelightClient.recordVisit(client);
   void loadEntries(true);
-  void loadAuthorEnrollment();
 })();
