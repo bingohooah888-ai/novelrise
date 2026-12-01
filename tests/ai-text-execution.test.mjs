@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { AI_FEATURES } from '../api/_lib/ai/registry.js';
 import {
   AI_TEXT_CONTRACTS,
@@ -14,6 +15,26 @@ import {
   selections,
   actorId
 } from './helpers/text-formal-host.mjs';
+
+test('E2E-only dependency environment can load the real host with mocked clients', () => {
+  const result = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import {registerHooks} from 'node:module';
+    registerHooks({resolve(name,context,next){if(name==='@supabase/supabase-js')throw Error('SDK unavailable in E2E job');return next(name,context);}});
+    const {textFormalHostFixture,selections}=await import('./tests/helpers/text-formal-host.mjs');
+    const f=textFormalHostFixture();const r=await f.handle({action:'prepare',featureKey:'title-synopsis-ab',selection:selections['title-synopsis-ab'],consent:true});
+    if(r.status!==200 || f.state.posts!==0)throw Error('Mocked host import failed');
+    console.log('PASS');
+  `
+    ],
+    { encoding: 'utf8', timeout: 5000 }
+  );
+  assert.equal(result.trim(), 'PASS');
+});
 
 test('32 contracts resolve existing audience adapters and expected kinds (routing, not live authorization evidence)', async () => {
   const keys = Object.keys(AI_FEATURES).filter((x) => x !== 'art-generation');

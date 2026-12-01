@@ -1,7 +1,6 @@
 // Default-OFF Staging host for all text contracts. Normal budget/STOP RPCs,
 // real audience Readers and explicit source-bound consent; no trial grants.
 import { randomUUID, createHash } from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
 import {
   applyAdminSecurityHeaders,
   isSameOriginRequest
@@ -75,7 +74,7 @@ export function resolveTextPolicy(env, featureKey, now = Date.now()) {
 
 export function createAiTextReviewHandler({
   env = process.env,
-  createClientImpl = createClient,
+  createClientImpl = null,
   createExecution = createTextExecution,
   now = Date.now,
   onStage = () => {},
@@ -184,8 +183,11 @@ export function createAiTextReviewHandler({
         (body.action === 'execute' && !env.NOVELIGHT_AI_TEXT_API_KEY)
       )
         throw Error('AI_TEXT_UNAVAILABLE');
+      const clientFactory =
+        createClientImpl ||
+        (await import('@supabase/supabase-js')).createClient;
       const client = (key, bearer) =>
-        createClientImpl(STAGING, key, {
+        clientFactory(STAGING, key, {
           auth: {
             persistSession: false,
             autoRefreshToken: false,

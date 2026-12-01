@@ -8,7 +8,8 @@
 - 一般hostは作品5991/話8151・固定架空本文・internal_e2e・trial許可/予約RPCを認可根拠にしない。作品のない検索/全体管理はwork_id=null。所有者・公開・既読・管理者・プランを各Readerで再取得する。
 - 既定OFF、当該ブランチのStaging Preview限定。モデル/料金/対象利用者/機能/期限はサーバー設定から取得し、ブラウザの同意では権限を付与しない。確認後のsource hashと操作IDに実行を束縛する。入力確認だけなら通常AI STOP・予算0・Provider資格なしで利用可能。実行は通常設定・原子的予約・永続claim・送信直前STOPが成立しなければ拒否する。外部設定は今回未変更。
 - 再認可は予約・claim・監査後の配信で独立。実Readerのreviewが認可/プラン/原文を再取得しhashを照合するため、同じ配信境界でprepareを重ねない。Owner/ReaderEvidenceの署名済みprivate session確認も各境界で実Readerへ集約。Public/Adminは追加のprivate session確認を維持する。初期認証だけ同一requestの初期境界内で1回引き継ぎ、別境界へ再利用しない。
-- 新規Node10件（32契約対応を一括検査）＋facts4件。新規画面6シナリオ×PC/モバイル。外部Auth/DB/Providerは合成であり、実JWT/実RLS/実AIの新規合格ではない。
+- 新規Node11件（32契約対応を一括検査）＋facts4件。新規画面6シナリオ×PC/モバイル。外部Auth/DB/Providerは合成であり、実JWT/実RLS/実AIの新規合格ではない。
+- 初候補CIではE2EジョブのSDK未インストール環境で静的importが失敗。既存正式hostと同じ遅延読込へ修正し、SDK解決を禁止した別プロセスでも合成hostを実行できる回帰検証を追加。依存追加/CI構成変更では回避しない。
 - タイトル・あらすじ／作品発見／公式FAQの3群では、新host→実Reader→実prompt→模擬Provider1回→正式精算→実validator→画面表示/消去を確認。別所有者・非管理者・Free・入力hash不一致・STOP・失効・監査中の所有権喪失・不正回答・精算拒否・重複は拒否。古いHTTP200、OFF、実BFCache消去も検証。
 - SDK/DB境界の合成計測（POSTのみ、Provider POSTは別枠）は作者60→43、読者45→37、管理者30→25。getClaimsはネットワーク通信とは限らない。実作品を取得しない代表hostの28回へ読み替えない。
 - 新一般作者hostはAuth各1.4秒・DB各350ms・Provider9.872秒を注入して31,130msで成功し、75秒まで43,870msの余裕。prepare込みテスト全体37,156ms。全機能の実Staging遅延や長い作品の成功証拠ではない。
