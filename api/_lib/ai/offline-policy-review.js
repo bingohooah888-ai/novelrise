@@ -1,3 +1,4 @@
+import { AiReviewError, rethrowAiReview } from './context.js';
 // Offline only: callers must independently authorize the admin and obtain
 // canonical policy and subject snapshots on the server. No automatic action.
 import { createHash } from 'node:crypto';
@@ -9,8 +10,8 @@ import { requireAiFeature } from './registry.js';
 const SECTIONS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-function invalid() {
-  throw new Error('AI_OFFLINE_POLICY_INVALID');
+function invalid(code = 'AI_RESPONSE_SCHEMA') {
+  throw new AiReviewError(code, 'AI_OFFLINE_POLICY_INVALID');
 }
 
 function exactFields(value, keys) {
@@ -63,12 +64,14 @@ export function reviewPolicyEvidence({
   requireDigest(policy, expectedPolicyHash);
   requireDigest(subject, expectedSubjectHash);
   if (typeof modelText !== 'string') invalid();
-  if (Buffer.byteLength(modelText, 'utf8') > 12000) invalid();
+  if (!modelText.trim()) invalid('AI_RESPONSE_EMPTY');
+  if (Buffer.byteLength(modelText, 'utf8') > 12000)
+    invalid('AI_RESPONSE_LENGTH');
   let parsed;
   try {
     parsed = JSON.parse(modelText);
   } catch {
-    invalid();
+    invalid('AI_RESPONSE_JSON');
   }
   exactFields(parsed, ['items']);
   if (!Array.isArray(parsed.items) || parsed.items.length > 8) invalid();
@@ -81,12 +84,13 @@ export function reviewPolicyEvidence({
     if (!policyBody.includes(policyQuote)) invalid();
     const quote = text(item.quote, 240);
     const offset = item.offset;
-    if (!Number.isSafeInteger(offset) || offset < 0) invalid();
-    if (offset + quote.length > body.length) invalid();
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      invalid('AI_RESPONSE_EVIDENCE');
+    if (offset + quote.length > body.length) invalid('AI_RESPONSE_EVIDENCE');
     const actualQuote = body.slice(offset, offset + quote.length);
-    if (actualQuote !== quote) invalid();
+    if (actualQuote !== quote) invalid('AI_RESPONSE_EVIDENCE');
     const key = JSON.stringify([item.section, offset]);
-    if (seen.has(key)) invalid();
+    if (seen.has(key)) invalid('AI_RESPONSE_DUPLICATE');
     seen.add(key);
     return {
       section: item.section,
@@ -146,12 +150,14 @@ export function reviewSimilarityEvidence({
   if (snapshot.first.id === snapshot.second.id) invalid();
   requireDigest(snapshot, expectedHash);
   if (typeof modelText !== 'string') invalid();
-  if (Buffer.byteLength(modelText, 'utf8') > 10000) invalid();
+  if (!modelText.trim()) invalid('AI_RESPONSE_EMPTY');
+  if (Buffer.byteLength(modelText, 'utf8') > 10000)
+    invalid('AI_RESPONSE_LENGTH');
   let parsed;
   try {
     parsed = JSON.parse(modelText);
   } catch {
-    invalid();
+    invalid('AI_RESPONSE_JSON');
   }
   exactFields(parsed, ['items']);
   if (!Array.isArray(parsed.items) || parsed.items.length > 8) invalid();
@@ -252,9 +258,15 @@ export function prepareOfflinePolicyPrompt(feature, input) {
 }
 
 export function reviewOfflinePolicyResponse(feature, input, response) {
-  exactFields(response, ['requestHash', 'modelText']);
-  const prepared = preparePolicy(feature, input);
-  if (response.requestHash !== prepared.requestHash) invalid();
+  let prepared;
+  try {
+    exactFields(response, ['requestHash', 'modelText']);
+    prepared = preparePolicy(feature, input);
+  } catch (error) {
+    rethrowAiReview(error, 'AI_REVIEW_SOURCE');
+  }
+  if (response.requestHash !== prepared.requestHash)
+    invalid('AI_REVIEW_REQUEST_HASH');
   return prepared.review(response.modelText);
 }
 
@@ -375,7 +387,7 @@ export function createOfflineAdminPolicyReader({ supabase, env } = {}) {
     if (comment) input.comment = { id, body, visible: true };
     else input.subject = { id, body };
     const after = await requireAdmin({ req, res, supabase, env });
-    if (after?.id !== admin.id) invalid();
+    if (after?.id !== admin.id) invalid('AI_REVIEW_AUTHORIZATION');
     const prepared = prepareOfflinePolicyPrompt(feature, input);
     const requestHash = hash([
       prepared.requestHash,
@@ -416,23 +428,26 @@ export function createOfflineAdminPolicyReader({ supabase, env } = {}) {
           prompt: value.prepared.prompt,
           requestHash: value.requestHash
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(feature, selection, req, res, response) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         exactFields(response, ['requestHash', 'modelText']);
         const value = await load(feature, selection, req, res);
-        if (value.requestHash !== response.requestHash) invalid();
+        if (value.requestHash !== response.requestHash)
+          invalid('AI_REVIEW_REQUEST_HASH');
+        failure = 'AI_REVIEW_BOUNDARY';
         const checked = reviewOfflinePolicyResponse(feature, value.input, {
           requestHash: value.prepared.requestHash,
           modelText: response.modelText
         });
         // Offsets refer to the redacted projection, not the original body.
         return { ...checked, scope: 'human_reviewed_excerpt' };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });

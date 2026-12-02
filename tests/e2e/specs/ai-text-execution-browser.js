@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { TEXT_TIMING } from '../../../api/_lib/ai/text-execution.js';
 import {
   pinQualityPlan,
-  reviewBeforeErase
+  reviewBeforeErase,
+  mayContinueAfterAnswerRejection
 } from '../../helpers/ai-quality-review.mjs';
 import { test, expect, chromium } from '@playwright/test';
 import {
@@ -26,10 +27,15 @@ async function setup(
     enabled = true,
     providerMs = 0,
     authMs = 0,
-    dataMs = 0
+    dataMs = 0,
+    mode = 'success',
+    modelText,
+    existingHost = null
   } = {}
 ) {
-  const host = textFormalHostFixture({ providerMs, authMs, dataMs });
+  const host =
+    existingHost ||
+    textFormalHostFixture({ providerMs, authMs, dataMs, mode, modelText });
   let response = null;
   let release = null;
   await page.route('**/*', async (route) => {
@@ -119,6 +125,160 @@ async function setup(
   );
   return { host, release: () => release?.(), response: () => response };
 }
+
+test('classified answer rejection -> recorded erasure -> next feature quality/display -> common STOP', async ({
+  page
+}, info) => {
+  const first = await setup(page, 'title-synopsis-ab', {
+    modelText: ({ posts }) =>
+      posts === 1
+        ? '{}'
+        : JSON.stringify({
+            items: [{ novelId: '7', field: 'description', quote: '冒険' }]
+          })
+  });
+  const clickExecute = async () => {
+    await page.getByRole('checkbox').check();
+    await page
+      .getByRole('button', { name: 'AI送信対象を確認する', exact: true })
+      .click();
+    const button = page.getByRole('button', {
+      name: '確認した入力でAIを1回実行する',
+      exact: true
+    });
+    await expect(button).toBeEnabled();
+    await button.click();
+  };
+  await clickExecute();
+  await expect(
+    page.getByText('結果を確認できませんでした。自動再送は行いません。', {
+      exact: true
+    })
+  ).toBeVisible();
+  const failed = first.response();
+  expect(failed.status).toBe(422);
+  expect(failed.body.rejection.code).toBe('AI_RESPONSE_SCHEMA');
+  expect(Object.hasOwn(failed.body, 'result')).toBe(false);
+  const metadata = {
+    featureKey: failed.body.featureKey,
+    operationId: failed.body.operationId,
+    verdict: 'FAIL',
+    code: failed.body.rejection.code,
+    formalComplete: false,
+    synthetic: true
+  };
+  const file = info.outputPath('rejected-answer-metadata.json');
+  await writeFile(file, JSON.stringify(metadata), { flush: true });
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(metadata);
+  await page.locator('[data-ai-field]').first().dispatchEvent('change');
+  await expect(page.locator('[data-novelight-ai-candidate]')).toHaveCount(0);
+  await expect(
+    page.getByText('結果を確認できませんでした。自動再送は行いません。', {
+      exact: true
+    })
+  ).toHaveCount(0);
+  expect(
+    mayContinueAfterAnswerRejection({
+      status: failed.status,
+      body: failed.body,
+      featureKey: 'title-synopsis-ab',
+      operationId: failed.body.operationId,
+      sourceHash: failed.body.sourceHash,
+      requestHash: first.host.state.ledger.request_hash,
+      ledger: first.host.state.ledger,
+      recorded: true,
+      erased: true
+    })
+  ).toBe(true);
+  await page.unrouteAll({ behavior: 'wait' });
+  const next = await setup(page, 'discovery-assistant', {
+    existingHost: first.host
+  });
+  await clickExecute();
+  const message = page.getByText(
+    'AIの候補です。内容を確認してから利用してください。',
+    { exact: true }
+  );
+  await expect(message).toBeVisible();
+  const success = next.response();
+  expect(success.status).toBe(200);
+  const hash = (value) =>
+    createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const plan = pinQualityPlan({
+    featureKey: 'discovery-assistant',
+    caseId: 'catalog',
+    inputHash: hash(selections['discovery-assistant']),
+    sourceHash: success.body.sourceHash,
+    synthetic: true
+  });
+  const order = [];
+  const verdict = await reviewBeforeErase({
+    plan,
+    operationId: success.body.operationId,
+    technicalReady: true,
+    validate: () => success.body.result,
+    display: () => message.isVisible(),
+    isCurrent: () => message.isVisible(),
+    assess: async (result) => {
+      expect(result.items[0].novelId).toBe('7');
+      expect(result.items[0].quote).toBe('冒険');
+      await expect(page.locator('[data-novelight-ai-candidate]')).toContainText(
+        '冒険'
+      );
+      order.push('semantic');
+      return {
+        method: 'synthetic-reference',
+        reason: 'REFERENCE_MATCH',
+        checks: Object.fromEntries(plan.checks.map((k) => [k, 'PASS']))
+      };
+    },
+    record: async (m) => {
+      const file = info.outputPath('continued-quality-metadata.json');
+      await writeFile(file, JSON.stringify(m), { flush: true });
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(m);
+      if (m.phase === 'quality') {
+        await expect(message).toBeVisible();
+        order.push('record');
+      }
+      return true;
+    },
+    erase: async () => {
+      await page.locator('[data-ai-field]').first().dispatchEvent('change');
+      await expect(message).toHaveCount(0);
+      await expect(page.locator('[data-novelight-ai-candidate]')).toHaveCount(
+        0
+      );
+      order.push('erase');
+      return true;
+    }
+  });
+  expect(verdict.executionQualityPass).toBe(true);
+  expect(verdict.formalComplete).toBe(false);
+  expect(order).toEqual(['semantic', 'record', 'erase']);
+  first.host.state.revoked = true;
+  const denied = await first.host.handle({
+    action: 'prepare',
+    featureKey: 'title-synopsis-ab',
+    selection: selections['title-synopsis-ab'],
+    consent: true
+  });
+  expect(denied.status).toBe(403);
+  expect(first.host.state.posts).toBe(2);
+  expect(first.host.state.settlements).toBe(2);
+  await info.attach('classification-flow', {
+    body: JSON.stringify({
+      firstStatus: 422,
+      nextStatus: 200,
+      commonStatus: 403,
+      posts: 2,
+      settlements: 2,
+      order,
+      recordedBeforeErase: true,
+      rawAnswerPersisted: false
+    }),
+    contentType: 'application/json'
+  });
+});
 
 test('general timing: real35s Provider + formal host + quality record before screen erasure', async ({
   page

@@ -1,3 +1,4 @@
+import { AiReviewError, rethrowAiReview } from './context.js';
 // Server-only, unmounted reads. Uses the existing JWT-bound history and public
 // character/comment RPCs. No new permission, provider, persistence or HTTP route.
 import { createHash } from 'node:crypto';
@@ -91,7 +92,7 @@ export function createOfflineReaderEvidenceReader({
       !actorId ||
       identity.data.user.is_anonymous === true
     )
-      deny();
+      throw new AiReviewError('AI_REVIEW_AUTHORIZATION');
     const scope = { bearerToken: token, actorId, novelId };
     const session = await checkSession(scope);
     if (
@@ -99,7 +100,7 @@ export function createOfflineReaderEvidenceReader({
       typeof session.binding !== 'string' ||
       !session.binding
     )
-      deny();
+      throw new AiReviewError('AI_REVIEW_AUTHORIZATION');
     async function readNovel() {
       const r = await client
         .from('novels')
@@ -318,7 +319,7 @@ export function createOfflineReaderEvidenceReader({
       after?.active !== true ||
       after.binding !== session.binding
     )
-      deny();
+      throw new AiReviewError('AI_REVIEW_AUTHORIZATION');
     const prepared = spoiler
       ? prepareOfflineCommentPrompt(feature, input)
       : prepareOfflineEvidencePrompt(feature, input);
@@ -344,11 +345,12 @@ export function createOfflineReaderEvidenceReader({
           token
         );
         return { requestHash: value.binding, prompt: value.prepared.prompt };
-      } catch {
-        deny();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(feature, selection, token, candidate) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         exact(candidate, ['requestHash', 'modelText']);
         const pinned = { ...candidate };
@@ -361,7 +363,8 @@ export function createOfflineReaderEvidenceReader({
           pinned.requestHash !== value.binding ||
           typeof pinned.modelText !== 'string'
         )
-          deny();
+          throw new AiReviewError('AI_REVIEW_REQUEST_HASH');
+        failure = 'AI_REVIEW_BOUNDARY';
         const response = {
           requestHash: value.prepared.requestHash,
           modelText: pinned.modelText
@@ -369,8 +372,8 @@ export function createOfflineReaderEvidenceReader({
         return value.spoiler
           ? reviewOfflineCommentResponse(feature, value.input, response)
           : reviewOfflineEvidenceResponse(feature, value.input, response);
-      } catch {
-        deny();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });

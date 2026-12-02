@@ -1,5 +1,15 @@
 # prepublish-check限定試験
 
+## 2026-12-03 一般text hostの回答不合格と共通STOP（非課金修正）
+
+一般hostの32契約では既存Readerの認可・原文reload・requestHash一致後だけ回答コード（JSON/SCHEMA/EVIDENCE/DUPLICATE/LENGTH/EMPTY）を許す。認証・RLS/原文取得・hash・未知例外は共通STOP。階層ごとのgeneric catchは固定コードを保持し、raw例外/原文/回答は返さない。今回実回答が残っていないため、旧writing-assistant失敗の具体的内容は未確定のまま。
+
+精算後に個別回答不合格となった一般hostは、既知終端receipt・正式settle成功・失敗後の再認可/原文hash一致・接続/既存review期限成立時だけHTTP422の閉じたrejection metadataを返す。result/raw回答は含めず、既存画面は不合格を表示して結果を消去する。継続判断は実台帳/receipt/operation/source照合・評価metadata記録成功・消去確認後だけ。該当機能FAILとして別機能へ進めるが、同機能の再送/別ID再生成はしない。再認可/照合/精算/記録/消去が成立しなければSTOP。HTTP503を個別不合格へ推測変換しない。
+
+Provider終端usage/モデル検証は維持し、一般hostだけ空テキストの内容判定を正式精算・再認可後の既存validatorへ移す。他経路/代表試験は変更しない。既存15秒review内に失敗後確認も収め、12/15/60/10/15・絶対120・cleanup10・Vercel150・画面160、全予算/claim/直前STOPは変更しない。旧予約1件は250円/claimを保持、現会計18件（settled17/reserved1）・receiptは全保持。今回は実DB/Preview/資格/認証/課金操作0。
+
+最大16機能の次回条件と機能別残件は機能別一覧冒頭を参照する。新候補CIと別途外部一括承認前は実AIへ進まない。一般Gate A NO-GO、#3000 Draftを維持。
+
 ## 2026-12-02 品質検証の旧予約保持mode（未適用）
 
 最新条件は `reports/NOVELIGHT-AI-TEXT-COMPLETION-MATRIX-20261201.md` 冒頭の再開候補を優先する。旧e7a12451の250円予約・claimは保持し、精算・サポート回答を必須条件にしない。限定した全4cap588886259と旧行の完全一致に限り既存reserve/claimを利用し、旧行を精算後も250000000で計上する。新規未知は従来どおり次の実行を拒否する。既存会計も含む新規最大$0.90＋旧最大hold$0.515211＋既存公式分の切上げ$0.005100=$1.420311≤$1.50。再開時はProvider設定$1.50・残高・既存利用上限・専用資格・候補CI等の一括承認条件を満たす必要がある。実DB/設定/資格/配備/生成は今回変更しない。通常STOP/予算0/scope無効・全17会計・claim保持、一般Gate A NO-GOを維持する。以下の未精算0件条件や$1制限は以前の工程の履歴で、このmodeの実行条件ではない。代表限定試験自体の設定は変更しない。

@@ -2,6 +2,65 @@
 // Validated text stays in process memory; the writer receives closed metadata.
 import { createHash } from 'node:crypto';
 import { QUALITY_RUBRICS } from '../fixtures/ai-quality-cases.mjs';
+import { AI_REVIEW_CODES } from '../../api/_lib/ai/context.js';
+
+// Verification control only: not an execution permission or a model retry.
+// Compare the authenticated formal host rejection with the actual settled
+// ledger, then require durable evaluation metadata and confirmed erasure.
+export function mayContinueAfterAnswerRejection({
+  status,
+  body,
+  featureKey,
+  operationId,
+  sourceHash,
+  requestHash,
+  ledger,
+  recorded = false,
+  erased = false
+}) {
+  const r = body?.rejection;
+  const receiptFields = [
+    'inputTokens',
+    'outputTokens',
+    'cachedInputTokens',
+    'cacheWriteTokens',
+    'outcome',
+    'requestId',
+    'responseId',
+    'model',
+    'serviceTier'
+  ];
+  return (
+    status === 422 &&
+    recorded === true &&
+    erased === true &&
+    body?.featureKey === featureKey &&
+    body.operationId === operationId &&
+    body.sourceHash === sourceHash &&
+    /^[a-f0-9]{64}$/.test(sourceHash || '') &&
+    Object.keys(body).length === 5 &&
+    !Object.hasOwn(body, 'result') &&
+    r?.settled === true &&
+    r.sourceRevalidated === true &&
+    Object.keys(r).length === 3 &&
+    AI_REVIEW_CODES.includes(r.code) &&
+    r.code.startsWith('AI_RESPONSE_') &&
+    ledger?.status === 'settled' &&
+    ledger.dispatch_claimed === true &&
+    ledger.feature_key === featureKey &&
+    ledger.request_hash === requestHash &&
+    ledger.ceiling_micros === 250000000 &&
+    Number.isSafeInteger(ledger.charged_micros) &&
+    ledger.charged_micros >= 0 &&
+    ledger.charged_micros <= ledger.ceiling_micros &&
+    body.receipt?.outcome === 'terminal_receipt' &&
+    receiptFields.every(
+      (k) =>
+        body.receipt[k] !== undefined &&
+        body.receipt[k] === ledger.trial_receipt?.[k]
+    )
+  );
+}
 
 const digest = (value) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');

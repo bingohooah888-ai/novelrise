@@ -6,6 +6,7 @@ import {
   isSameOriginRequest
 } from './_lib/admin-auth.js';
 import { AI_TEXT_CONTRACTS } from './_lib/ai/offline-connected-review.js';
+import { aiReviewCode } from './_lib/ai/context.js';
 import { requireAiFeature } from './_lib/ai/registry.js';
 import { evaluateOwnerSessionEvidence } from './_lib/ai/owner-session-evidence.js';
 import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
@@ -134,7 +135,8 @@ export function createAiTextReviewHandler({
       'provider_validation',
       'finalization',
       'validator',
-      'response'
+      'response',
+      'revalidation'
     ]);
     const safeErrors = new Set([
       'AI_EXECUTION_INTERRUPTED',
@@ -147,7 +149,9 @@ export function createAiTextReviewHandler({
     const recordStage = (name, error, elapsed) => {
       if (error && failurePhase === null) {
         failurePhase = phase;
-        failureCode = safeErrors.has(error.message) ? error.message : null;
+        failureCode =
+          aiReviewCode(error) ||
+          (safeErrors.has(error.message) ? error.message : null);
       }
       if (stages.has(name)) phase = name;
       if (stages.has(name) && Number.isSafeInteger(elapsed) && elapsed >= 0)
@@ -394,13 +398,14 @@ export function createAiTextReviewHandler({
         logDiagnostic({
           event: 'ai_text_execution',
           featureKey: body.featureKey,
-          outcome: 'delivered',
+          outcome: result.rejection ? 'answer_rejected' : 'delivered',
+          ...(result.rejection ? { failureCode: result.rejection.code } : {}),
           phase: 'response',
           timings,
           elapsedMs: now() - startedAt
         });
       return res
-        .status(200)
+        .status(result.rejection ? 422 : 200)
         .json(
           body.action === 'prepare' ? { ...result, executionEnabled } : result
         );
@@ -412,6 +417,7 @@ export function createAiTextReviewHandler({
         phase,
         failurePhase,
         failureCode,
+        finalFailureCode: aiReviewCode(error),
         timings,
         elapsedMs: now() - startedAt
       });

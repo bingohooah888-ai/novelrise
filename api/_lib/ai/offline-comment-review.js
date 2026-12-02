@@ -1,3 +1,4 @@
+import { AiReviewError, rethrowAiReview } from './context.js';
 // Offline only. The caller must verify the author and current comment feed
 // from the authoritative server. Never accept feed rows from request JSON.
 import { createHash } from 'node:crypto';
@@ -5,8 +6,8 @@ import { assertAiWorkAccess, projectAiWorkContext } from './context.js';
 
 const KINDS = ['positive', 'concern', 'question', 'topic', 'spoiler_candidate'];
 
-function invalid() {
-  throw new Error('AI_OFFLINE_COMMENT_INVALID');
+function invalid(code = 'AI_RESPONSE_SCHEMA') {
+  throw new AiReviewError(code, 'AI_OFFLINE_COMMENT_INVALID');
 }
 
 function exactFields(value, keys) {
@@ -17,7 +18,7 @@ function exactFields(value, keys) {
 
 function text(value, max) {
   if (typeof value !== 'string' || !value.trim()) invalid();
-  if (value.length > max) invalid();
+  if (value.length > max) invalid('AI_RESPONSE_LENGTH');
   return value;
 }
 
@@ -63,12 +64,14 @@ function sourceRows({ principal, novel, comments }) {
 
 function parse(textValue, keys) {
   if (typeof textValue !== 'string') invalid();
-  if (Buffer.byteLength(textValue, 'utf8') > 12000) invalid();
+  if (!textValue.trim()) invalid('AI_RESPONSE_EMPTY');
+  if (Buffer.byteLength(textValue, 'utf8') > 12000)
+    invalid('AI_RESPONSE_LENGTH');
   let output;
   try {
     output = JSON.parse(textValue);
   } catch {
-    invalid();
+    invalid('AI_RESPONSE_JSON');
   }
   exactFields(output, keys);
   return output;
@@ -88,10 +91,12 @@ export function reviewCommentTopics(input) {
     if (!row) invalid();
     const quote = text(item.quote, 160);
     const offset = item.offset;
-    if (!Number.isSafeInteger(offset) || offset < 0) invalid();
-    if (row.body.slice(offset, offset + quote.length) !== quote) invalid();
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      invalid('AI_RESPONSE_EVIDENCE');
+    if (row.body.slice(offset, offset + quote.length) !== quote)
+      invalid('AI_RESPONSE_EVIDENCE');
     const key = JSON.stringify([item.kind, row.commentId]);
-    if (seen.has(key)) invalid();
+    if (seen.has(key)) invalid('AI_RESPONSE_DUPLICATE');
     seen.add(key);
     return {
       kind: item.kind,
@@ -374,8 +379,14 @@ export function prepareOfflineCommentPrompt(feature, input) {
 }
 
 export function reviewOfflineCommentResponse(feature, input, response) {
-  exactFields(response, ['requestHash', 'modelText']);
-  const prepared = prepareComment(feature, input);
-  if (prepared.requestHash !== response.requestHash) invalid();
+  let prepared;
+  try {
+    exactFields(response, ['requestHash', 'modelText']);
+    prepared = prepareComment(feature, input);
+  } catch (error) {
+    rethrowAiReview(error, 'AI_REVIEW_SOURCE');
+  }
+  if (prepared.requestHash !== response.requestHash)
+    invalid('AI_REVIEW_REQUEST_HASH');
   return prepared.review(response.modelText);
 }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { requireAiFeature } from './registry.js';
+import { aiReviewCode } from './context.js';
 
 export class AiRouterError extends Error {
   constructor(code) {
@@ -300,11 +301,12 @@ export function createAiRouter({
       stage('provider_validation');
       const input = result?.usage?.inputTokens;
       const output = result?.usage?.outputTokens;
+      const textReview = timing?.profile === 'text' && review !== null;
       if (
         result?.terminal !== true ||
         typeof result?.text !== 'string' ||
-        !result.text.trim() ||
-        Buffer.byteLength(result.text) > 16000 ||
+        (!textReview &&
+          (!result.text.trim() || Buffer.byteLength(result.text) > 16000)) ||
         !Number.isSafeInteger(input) ||
         input < 0 ||
         input > tokenCeiling ||
@@ -387,6 +389,7 @@ export function createAiRouter({
       } catch {
         /* fail closed */
       }
+      if (aiReviewCode(error)) throw error;
       throw new AiRouterError(
         error instanceof AiRouterError
           ? error.code

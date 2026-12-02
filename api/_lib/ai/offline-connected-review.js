@@ -1,3 +1,4 @@
+import { aiReviewCode, rethrowAiReview, AiReviewError } from './context.js';
 // Internal handoff; the default remains offline. The explicit, server-only
 // execute composition below reuses the prelimited Router and is default OFF.
 // prepare is server-only; never send its prompt to the browser. The response
@@ -111,8 +112,8 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
             user: prepared.prompt.user
           }
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(request, auth, candidate) {
@@ -120,15 +121,14 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
         exact(candidate, ['requestHash', 'modelText']);
         if (!/^[a-f0-9]{64}$/u.test(candidate.requestHash)) invalid();
         if (typeof candidate.modelText !== 'string') invalid();
-        if (candidate.modelText.length > 35000) invalid();
         const { reader, args, kind, featureKey } = resolve(request, auth);
         const result = await reader.review(...args, candidate);
         if (result?.kind !== kind) invalid();
         // Only the validated candidate result, never raw model text or prompt.
         // The host remains responsible for delivery to the same actor.
         return { featureKey, result };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error);
       }
     }
   });
@@ -200,7 +200,7 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
           execution.expectedSourceHash !== undefined &&
           prepared.requestHash !== execution.expectedSourceHash
         )
-          invalid();
+          throw new AiReviewError('AI_REVIEW_REQUEST_HASH');
         const authorize = async (_scope, { boundary } = {}) => {
           if (
             isCurrent() !== true ||
@@ -269,6 +269,7 @@ export function createOfflineConnectedReview(readers = {}, execution = {}) {
         return response.reviewed;
       } catch (error) {
         execution.onStage?.(null, error);
+        if (aiReviewCode(error)) throw error;
         invalid();
       } finally {
         prepared = null;

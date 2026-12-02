@@ -19,7 +19,10 @@ export function textFormalHostFixture({
   scopeMs = 3590000,
   carriedReservation = null,
   runtimeCapMicros = 250000000,
-  otherPending = null
+  otherPending = null,
+  modelText,
+  sourceBody = '架空の原稿',
+  revalidationMs = 0
 } = {}) {
   const wait = (ms) =>
     new Promise((resolve) => globalThis.setTimeout(resolve, ms));
@@ -27,6 +30,7 @@ export function textFormalHostFixture({
     posts: 0,
     settlements: 0,
     ledger: null,
+    ledgers: [],
     calls: {},
     audit: [],
     revoked: false,
@@ -41,7 +45,11 @@ export function textFormalHostFixture({
   };
   const policy = {
     actorIds: [actorId],
-    featureKeys: [...Object.keys(selections), 'analytics-copilot'],
+    featureKeys: [
+      ...Object.keys(selections),
+      'analytics-copilot',
+      'writing-assistant'
+    ],
     providerPrerequisitesVerified: true,
     providerProjectId: 'proj_Synthetic',
     validUntil: new Date(start + scopeMs).toISOString(),
@@ -77,6 +85,7 @@ export function textFormalHostFixture({
     auth: {
       async getUser() {
         count('auth.getUser');
+        if (state.failedAudit && revalidationMs) await wait(revalidationMs);
         if (authMs) await wait(authMs);
         return state.revoked
           ? { error: true }
@@ -128,7 +137,7 @@ export function textFormalHostFixture({
                 episode_number: 1,
                 status: 'published',
                 title: '架空の一話',
-                content: '架空の原稿'
+                content: sourceBody
               }
             ]
           });
@@ -140,8 +149,19 @@ export function textFormalHostFixture({
         async insert(value) {
           count(table + '.insert');
           state.audit.push(value);
+          if (value.outcome === 'failed') state.failedAudit = true;
+          if (
+            mode === 'disconnect-after-answer-rejection' &&
+            value.outcome === 'failed'
+          )
+            state.request.emit('aborted');
           if (mode === 'owner-lost-during-audit')
             state.owner = '22222222-2222-4222-8222-222222222222';
+          if (
+            mode === 'revoked-after-answer-rejection' &&
+            value.outcome === 'failed'
+          )
+            state.revoked = true;
           return {};
         },
         async maybeSingle() {
@@ -150,12 +170,18 @@ export function textFormalHostFixture({
           if (table === 'profiles')
             return { data: { id: actorId, plan: state.plan } };
           if (table === 'novels')
+            if (state.posts && mode === 'source-read-failed')
+              throw Error('PRIVATE_SYNTHETIC_SENTINEL');
+          if (table === 'novels')
             return {
               data: {
                 id: 7,
                 user_id: state.owner,
                 title: '架空の灯台',
-                description: '架空の冒険'
+                description:
+                  state.posts && mode === 'source-changed'
+                    ? '変更された架空の冒険'
+                    : '架空の冒険'
               }
             };
           if (table === 'novelight_ai_runtime_settings')
@@ -221,9 +247,16 @@ export function textFormalHostFixture({
           ]
         };
       if (name === 'novelight_ai_reserve_usage') {
-        if (state.ledger || mode === 'STOP') return { data: null };
+        if (
+          state.ledger?.status === 'reserved' ||
+          mode === 'STOP' ||
+          state.ledgers.some((row) => row.request_hash === args.p_request_hash)
+        )
+          return { data: null };
         state.ledger = {
-          id: '33333333-3333-4333-8333-333333333333',
+          id:
+            '33333333-3333-4333-8333-' +
+            String(state.ledgers.length + 1).padStart(12, '0'),
           actor_id: args.p_actor_id,
           work_id: args.p_work_id,
           feature_key: args.p_feature_key,
@@ -232,6 +265,7 @@ export function textFormalHostFixture({
           status: 'reserved',
           dispatch_claimed: false
         };
+        state.ledgers.push(state.ledger);
         return { data: state.ledger.id };
       }
       if (name === 'novelight_ai_claim_dispatch') {
@@ -280,6 +314,16 @@ export function textFormalHostFixture({
           if (mode === 'disconnect-after-provider')
             state.request.emit('aborted');
           const output = {
+            'writing-assistant': {
+              items: [
+                {
+                  episodeId: '71',
+                  offset: 0,
+                  quote: sourceBody,
+                  replacement: '架空の修正稿'
+                }
+              ]
+            },
             'title-synopsis-ab': {
               items: [{ title: '架空の朝', description: '架空の旅' }]
             },
@@ -301,7 +345,15 @@ export function textFormalHostFixture({
               service_tier: 'default',
               usage: { input_tokens: 300, output_tokens: 30 },
               output_text:
-                mode === 'invalid-output' ? '{}' : JSON.stringify(output)
+                typeof modelText === 'function'
+                  ? modelText({ featureKey: activeFeature, posts: state.posts })
+                  : modelText !== undefined
+                    ? modelText
+                    : mode === 'invalid-output' ||
+                        mode === 'revoked-after-answer-rejection' ||
+                        mode === 'disconnect-after-answer-rejection'
+                      ? '{}'
+                      : JSON.stringify(output)
             })
           };
         }

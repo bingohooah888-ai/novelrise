@@ -1,6 +1,7 @@
 // Staging-only composition. No fixture, magic work ID, trial RPC or implicit
 // permission. All sources are the existing audience-specific Readers.
 import { createHash } from 'node:crypto';
+import { AiReviewError, aiReviewCode } from './context.js';
 import {
   AI_TEXT_CONTRACTS,
   createOfflineConnectedReview
@@ -133,6 +134,7 @@ export function createTextExecution({
     provider ||
     createTrialOpenAiProvider({
       apiKey,
+      deferEmptyTextReview: true,
       projectId: scope.providerProjectId,
       fetchImpl,
       onReceipt: (raw) => {
@@ -153,13 +155,18 @@ export function createTextExecution({
   async function resolveScope(request, auth) {
     checkSelection(request);
     if (now() >= Date.parse(scope.expiresAt)) deny();
-    const observed = await verifyScope(request, auth);
+    let observed;
+    try {
+      observed = await verifyScope(request, auth);
+    } catch {
+      throw new AiReviewError('AI_REVIEW_AUTHORIZATION');
+    }
     if (
       observed?.principal?.id !== scope.actorId ||
       observed.workId !== scope.workId ||
       observed.externalProcessingApproved !== true
     )
-      deny();
+      throw new AiReviewError('AI_REVIEW_AUTHORIZATION');
     return {
       principal: observed.principal,
       workId: observed.workId,
@@ -240,6 +247,12 @@ export function createTextExecution({
         }
       };
       const budget = createSupabaseAiBudget({ serviceClient });
+      let settled = false;
+      const timing = {
+        ...TEXT_TIMING,
+        absoluteDeadlineMs,
+        prepareDeadlineMs: scope.prepareDeadlineMs
+      };
       const execution = createOfflineConnectedReview(readers, {
         enabled: true,
         externalProcessingApproved: true,
@@ -248,11 +261,7 @@ export function createTextExecution({
         onStage,
         expectedSourceHash: sourceHash,
         reviewReauthorizesSource: true,
-        timing: {
-          ...TEXT_TIMING,
-          absoluteDeadlineMs,
-          prepareDeadlineMs: scope.prepareDeadlineMs
-        },
+        timing,
         budget: {
           ...budget,
           reserve: (args) => {
@@ -265,6 +274,7 @@ export function createTextExecution({
               p_reservation_id: args.reservationId,
               p_charged_micros: args.chargedMicros
             });
+            settled = true;
           }
         },
         audit: createSupabaseAiAudit({ serviceClient }),
@@ -296,6 +306,48 @@ export function createTextExecution({
           operationId,
           sourceHash,
           receipt: recorder.receipt
+        };
+      } catch (error) {
+        const code = aiReviewCode(error);
+        if (!code?.startsWith('AI_RESPONSE_')) throw error;
+        // Answer rejection is not permission to continue a batch by itself.
+        // Require acknowledged settlement and a NEW delivery boundary after
+        // the failed review/audit. This extra read occurs only on rejection.
+        if (!settled || recorder.receipt?.outcome !== 'terminal_receipt')
+          throw new AiReviewError('AI_REVIEW_BOUNDARY');
+        onStage('revalidation');
+        const revalidationBegan = now();
+        const limit = Math.min(absoluteDeadlineMs, timing.reviewDeadlineMs);
+        const current = () =>
+          !signal?.aborted && isCurrent() === true && now() < limit;
+        if (!current()) throw new AiReviewError('AI_REVIEW_BOUNDARY');
+        let timer;
+        try {
+          await Promise.race([
+            (async () => {
+              await resolveScope(request, auth);
+              const fresh = await plain.prepare(request, auth);
+              if (fresh.requestHash !== sourceHash)
+                throw new AiReviewError('AI_REVIEW_REQUEST_HASH');
+            })(),
+            new Promise((_, reject) => {
+              timer = globalThis.setTimeout(
+                () => reject(new AiReviewError('AI_REVIEW_BOUNDARY')),
+                Math.max(1, limit - now())
+              );
+            })
+          ]);
+        } finally {
+          globalThis.clearTimeout(timer);
+          onStage('revalidation', null, now() - revalidationBegan);
+        }
+        if (!current()) throw new AiReviewError('AI_REVIEW_BOUNDARY');
+        return {
+          featureKey: scope.featureKey,
+          operationId,
+          sourceHash,
+          receipt: recorder.receipt,
+          rejection: { code, settled: true, sourceRevalidated: true }
         };
       } finally {
         if (pendingReceipt) {

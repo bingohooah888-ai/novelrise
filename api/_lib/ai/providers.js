@@ -47,7 +47,8 @@ async function postJson(url, apiKey, headers, body, fetchImpl, timeoutMs) {
 
 export function createOpenAiTextProvider({
   apiKey,
-  fetchImpl = globalThis.fetch
+  fetchImpl = globalThis.fetch,
+  deferEmptyTextReview = false
 }) {
   return {
     async generate({
@@ -108,7 +109,8 @@ export function createOpenAiTextProvider({
           .map((part) => part.text || '')
       );
       const result = parts.join('\n') || data.output_text || '';
-      if (!result) throw new AiProviderError('AI_EMPTY_RESPONSE');
+      if (!result && !(terminalReceiptRequired && deferEmptyTextReview))
+        throw new AiProviderError('AI_EMPTY_RESPONSE');
       return {
         text: result,
         ...(terminalReceiptRequired

@@ -1,4 +1,98 @@
-# NOVELIGHT：32テキスト機能の完成条件（2026-12-02更新）
+# NOVELIGHT：32テキスト機能の完成条件（2026-12-03更新）
+
+## 2026-12-03 回答検証・失敗分類の最小修正（非課金候補）
+
+直前のProvider30.857秒・終端receipt・正式精算・公式usage一致は固定証拠として保持。実回答が残っていないため、旧writing-assistantの具体的なJSON/引用/offset不良を根本原因と断定しない。確認できた障害はReader→connected→Router→hostの多重generic catchが認可/原文/hash/回答失敗を混同し、個別不合格か共通異常かを判別できなかったことである。
+
+### 変更・境界
+
+- 32テキスト契約の既存9 Reader結線を確認し、既存context内の閉じたコードで認可・原文取得・requestHash・共通異常とJSON/schema/evidence/重複/文字数/空回答を分離。任意例外やcodeプロパティの偽装では回答不合格へ昇格しない。
+- source準備/再取得中に下位validatorが失敗しても原文側のSTOPとして扱う。実際のresponseコードを許すのは最新Reader認可・正規source reload・hash一致後のみ。unknown TypeErrorは共通STOP。
+- 一般hostだけ、正式settle成功・既知終端receiptを確認し、既存review期限内に失敗後の新しい認可/source/hash確認が成立した場合だけHTTP422の閉じたrejection metadataを返す。raw回答/resultは返さない。確認失敗・切断・期限超過・会計拒否は503/403でSTOP。
+- 既存画面は422を通常の失敗として消去し、回答を表示しない。検証制御は正式台帳/receipt/feature/operation/hash照合→不合格評価metadata記録成功→消去確認後だけ当該機能FAILとして別機能へ進む。同一機能への再送、retry/fallback、共通異常の無視はしない。
+- UTF-16 offsetはdecoded bodyの0始まり、改行CR/LF各1・補助文字2、Unicode正規化/trimなしとpromptへ明記。既存validatorの完全一致・余分キー禁止・重複/overlap・文字数/byte上限を維持。執筆replacementの非空/原文との差もpromptと整合。通常経路/代表試験の期限や予算は変更しない。
+- 一般hostの空回答は、正しい終端usage/receiptがある場合だけ正式精算・再認可後に内容不合格として扱う。usage/モデル/終端性が不明なら従来どおりSTOP。代表試験/その他Provider呼出しは従来の空回答拒否を維持。
+
+### 非課金検証
+
+新規局所15項目：32契約で全固定コード/未知例外の保持、JSON/fence/余分キー、日本語/CRLF/サロゲート/結合文字/正規化差、引用/offset一致、重複/overlap、文字数/空回答、実hostの精算/再認可後422と別機能200、認証/原文変更/取得失敗/切断/精算拒否/再確認期限超過STOPを検証。最初の切断fixtureは正常回答を返しており、不合格後切断に到達しない検証側不備を修正した。アプリを推測緩和していない。既存影響範囲の回帰と候補CI結果は同PRへ追記する。
+
+実ChromeのPC/モバイルで正式host/Reader/Router/receipt/settle/validator/既存画面を接続し、個別不合格422→metadata flush/readback→消去→別機能200→表示中の意味的合成5項目→metadata確認→消去→認証失効時STOPをPASS。模擬正解を実回答品質へ加算しない。local Playwright runnerのserver起動/参照パス/ffmpeg不足は外部変更なしのローカル起動設定で解消し、既存Chromeを利用。アプリ・依存パッケージ・環境設定を増設していない。
+
+最終局所回帰90件PASS（新規分類15項目を含む）、実ChromeのPC/モバイル新規画面2件PASS、Prettier3.9.8/変更ファイルESLint/diff check PASS。Auth各1.4秒・DB各350msの非課金実hostで拒否後の再確認も成立し、prepare込み31495ms、execute25481ms、validator4247ms/revalidation4250ms（Providerは即時合成）。成功経路の通信追加0。個別不合格時だけ新しい認可/source boundaryを追加し、15秒review・絶対120秒内で成立しない場合はSTOPする。通常成功・Provider30.857秒の既存証拠を保持し、実AIは反復しない。
+
+今回は実AI/計数/資格/Preview/実DB/設定/認証変更/購入0。会計18件（settled17/reserved1）・receipt・永続claim・旧250円予約は既存証拠を保持し、実DBへ再確認接続していない。正式完成0/33、入力実証28/33、既存技術PASS12/32を維持。#2895凍結/#2999保持/#3000 Draft、一般Gate A NO-GO。
+
+### 次回最大16機能の一括再開条件・承認案
+
+> 本修正の新候補SHAと候補CI/CodeQL/WebKit合格後、旧e7a12451の250円予約・claimを保持した最大16機能の品質検証を承認する。対象は既存一覧の16機能各最大1生成・新操作ID・逐次1件・固定モデル/入力922000/出力4096、60分以内/UTC・JST日境界前。旧hold$0.515211＋新規合算最大$0.90＋既存公式既知分を安全側$0.007243に丸めた合計$1.422454≤$1.50を基準に、送信前に新たな利用も含む確定上限を確認する。既存内部250円全額予約/全4cap588886259・原子的reserve/永続claim/直前STOPを維持し、次の全額予約を満たさなければ停止。Provider専用上限$1→$1.50と終了時$1復元、既存残高利用・購入0・自動補充OFF、必要最小SQL差分/observer、対象branch設定/保護Preview1回、専用資格1件の直前確認・非表示直接格納・終了時失効、必要時既存作者2名認証復旧各1回、一時Standard/非公開品質下書き1話と完全復元を承認する。READY/SHA/Staging/保護/実Chrome/150秒確認をDB/認証操作より先に行う。validator→表示中意味的5項目→metadata記録成功→消去→完成判定を守る。正式settledと再認可/source一致を証明する422のみ、評価metadata記録/消去後に該当機能FAILとして残件継続。503/認可/RLS/原文/hash/会計/未知結果/記録・消去不能は全体STOP、旧1件以外の未知予約保持・再送禁止。終了時STOP/予算0/scope無効、資格/session失効、Provider上限/plan/ID限定下書き/SQL/設定復元、Preview削除とAPI/URL404、業務データ不変を確認し全18件と追加会計/receipt/claimを保持する。コメント2・管理者9・不足入力5・Premium・画像は独立保留。一般Gate A NO-GO、#3000 Draft。本番/main/新規PR/基盤/追加購入は禁止。
+
+この案は次工程の承認用であり、今回のローカル修正承認では外部操作を行わない。旧実回答がないことによる具体原因の未確定と、今後の個別回答不合格を分類できることは区別する。
+
+## 2026-12-03 旧予約を保持した実品質検証の結果（最新）
+
+対象HEAD `f5c0c39af6a6cac05c69e9ecbae23ffff8380470`、Draft PR #3000。後続の旧「未実施」承認案は当時の記録として保持し、今回1 Preview・1資格・1生成を使用済み。追加送信を自動的に承認するものではない。候補CI・CodeQL・WebKit・共通安全試験は再実行していない。
+
+writing-assistantの実行はHTTP503、画面待機52823ms。Provider終端receiptと正式精算は成立したが、正式結果表示・意味的品質評価に到達しなかった。公式runtime診断はfailurePhase=validator、failureCode=null。既存connected.reviewは再認証・原文再取得/hash照合・回答schema/evidence検証の例外を同じエラーへ変換するため、個別回答不合格か共通認可/入力境界の異常かを確定できない。残り15件は送信せず停止した。実回答は保存しておらず、模擬正解を実品質の証拠に流用しない。
+
+| 機能 | 今回結果 | 意味的品質 | 生成POST |
+| --- | --- | --- | --- |
+| novel-bible | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| work-analysis | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| character-consistency | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| timeline-foreshadowing | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| promotion-assistant | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| virtual-beta-reader | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| publishing-preparation | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| writing-assistant | FAIL：HTTP503・正式精算済み | 未実証 | 1 |
+| prepublish-check | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| title-synopsis-ab | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| thumbnail-coordinator | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| natural-search-ai | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| discovery-assistant | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| analytics-copilot | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| reader-dropoff-analysis | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+| author-growth-report | 未実証：安全境界の失敗分類ができず未送信 | 未実証 | 0 |
+
+コメント2機能は従前どおり独立保留。今回の正式完成加算0、正式完成0/33、Staging入力実証28/33、既存技術PASS12/32を保持。候補36・開発33・保留3を区別する。
+
+### 実測・会計・費用
+
+サーバー52584ms：authorization10600 / reservation778 / claim2233 / provider30857 / receipt1401 / settlement648 / finalization2044 / audit1361 / validator3813ms。Provider60秒・全体120秒に未到達であり、今回をProvider期限超過と断定しない。通信削減の新規実装は今回0、既存集約を再利用した。
+
+新台帳 `d41dbc3c-5b91-4282-8475-d82ff2867567` は正式settled、receipt入力403/出力1719token。公式専用資格利用1要求・403/1719と一致し、標準token料金計算$0.0021434と公式表示$0.0021が表示精度内で整合。内部精算888639microJPY（0.888639円）は保守的quoteによる会計単位で、実カード円建て請求とは別。Project公式表示$0.0072、追加購入0、自動補充OFF。今回PreviewのVercel従量費は集計未確定で0円と断定しない。取得できた請求期間は今回実行前までであり、その既存料金を今回費用へ算入しない。
+
+会計は18件（settled17・reserved1）。旧17件全体の指紋は不変。旧 `e7a12451-34a6-427d-bfb2-89fcffd8dd5d` の250円予約・永続claim・receiptなしを保持し、0円精算/直接更新/削除はしていない。今回のreceipt・精算・claimも保持。
+
+### 原状復帰・残存
+
+- Preview `dpl_EKr3H5B5BeEHF2amrhRNYc55eu55` を削除し、Deployment API404・公開URL404を確認。
+- 専用資格1件を公式Revoked確認、専用Provider強制上限$1.50→$1へ復元。秘密の出力/キャプチャ/ファイル/チャット転送なし。
+- 今回作成17環境設定を正確なIDで削除。既存107設定の指紋一致、対象branch残存0。Production・共通Preview・他branch変更なし。
+- 既存運営テスト作者2名はAuth Admin再設定を各1回実施（資格変更として報告）。秘密はプロセス内のみ。両セッション失効済み。5991作者を元のFreeへ復元。
+- 非公開品質下書き9305を1話作成・ID限定削除。コメント作成0・trigger変更0。業務/SCOUT/XP/ポイント/バッジ/フォロー等の保護指紋一致、今回作成データ残存0。
+- private-session observer/専用private schemaを復元。reserve/claim2関数は旧定義・owner/ACLの指紋一致で復元し、会計schema/receipt/claimは削除していない。最初の復元SQLはfunction定義末尾の区切り不足でTX全体ROLLBACK、区切りのみ修正後の復元TX成功。
+- 最終DBはSTOP・全予算0・scope無効、active test sessions0、下書き0、observerなし。会計18件は意図した保持対象で「残存0」の対象外。
+- #2895凍結、#2999保持、#3000 Draft、一般Gate A NO-GO。HEAD不変、アプリcommit/push/不要なCIなし。
+
+### 安全8要件と今回の証拠
+
+| 要件 | 今回確認/留保 |
+| --- | --- |
+| 意図しない実行防止 | 限定1POST、追加15件未送信、scope停止 |
+| 課金/予算超過防止 | 旧予約を含む原子的全額予約で1件を処理、上限復元。JPY最終請求は未確定 |
+| 重複実行防止 | claim/冪等性を保持、再送0 |
+| 本人/認可/非公開境界 | 事前認可成立。精算後review失敗の内訳は未確定、PASSにしない |
+| 機密残存防止 | raw回答/秘密/JWTの永続保存なし、下書き/一時設定/資格/session消去 |
+| 同時/切断/timeout | 逐次1件・有限期限を維持。今回の切断耐性再試験はしていない |
+| 停止下の拒否 | STOP/予算0/scope無効へ復帰、既存合格証拠再利用 |
+| 異常時の安全停止 | 不明な失敗分類で追加送信停止。既知receipt正式精算・旧未知予約保持 |
+
+### 次の最小一括承認案（非課金のみ）
+
+> Draft PR #3000の一般host既存reviewに限り、再認証・source再取得/hash・回答schema・引用位置/重複の失敗を許可リストの段階コードへ分離する最小修正と、今回相当の合成入力を使う正式host/既存画面の非課金回帰を承認する。既存認可・RLS・STOP・予約・claim・validatorを緩めない。正式精算済みかつ個別回答不合格と客観分類できる場合だけ、その機能をFAILとして残りを継続できるよう既存検証制御を最小修正する。共通境界異常/未知結果ではSTOPを維持。同じDraft PRへのcommit/push・候補固有CIを必要差分に限り承認する。実AI・資格発行・Preview・実DB/設定/認証変更・追加購入は禁止。会計18件と旧未精算予約を保持し、非課金の正常結果表示/品質metadata記録/消去が成立するまで新しい有料試験へ進まない。
+
+証拠はroot artifacts/pr3000-quality-carry-final-20261203.json、pr3000-text-quality-f5c0c39a-carry-live-20261202.json、pr3000-quality-carry-writing-diagnostic-20261203.json、pr3000-quality-carry-platform-postcheck-20261203.jsonにmetadataのみで保存。
 
 ## 2026-12-02 未精算1件を保持した品質検証の再開候補
 

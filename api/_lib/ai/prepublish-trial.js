@@ -268,12 +268,14 @@ export function createTrialOpenAiProvider({
   apiKey,
   projectId,
   fetchImpl = globalThis.fetch,
-  onReceipt = () => {}
+  onReceipt = () => {},
+  deferEmptyTextReview = false
 }) {
   return {
     generate: (args) =>
       createOpenAiTextProvider({
         apiKey,
+        deferEmptyTextReview,
         fetchImpl: async (url, options) => {
           const response = await fetchImpl(url, {
             ...options,

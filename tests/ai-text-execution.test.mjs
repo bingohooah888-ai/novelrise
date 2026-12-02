@@ -355,7 +355,7 @@ test('known receipt settles once even when final validation or fresh authorizati
       operationId: p.body.operationId,
       sourceHash: p.body.sourceHash
     });
-    assert.equal(r.status, 503, mode);
+    assert.equal(r.status, mode === 'invalid-output' ? 422 : 503, mode);
     assert.equal(f.state.posts, 1);
     assert.equal(f.state.settlements, 1);
     assert.equal(
