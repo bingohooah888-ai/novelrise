@@ -14,7 +14,9 @@ export function textFormalHostFixture({
   mode = 'success',
   authMs = 0,
   dataMs = 0,
-  providerMs = 0
+  providerMs = 0,
+  settlementMs = 0,
+  scopeMs = 3590000
 } = {}) {
   const wait = (ms) =>
     new Promise((resolve) => globalThis.setTimeout(resolve, ms));
@@ -26,7 +28,8 @@ export function textFormalHostFixture({
     audit: [],
     revoked: false,
     owner: actorId,
-    plan: 'free'
+    plan: 'free',
+    enabled: true
   };
   state.diagnostics = [];
   const start = Date.now();
@@ -38,7 +41,7 @@ export function textFormalHostFixture({
     featureKeys: [...Object.keys(selections), 'analytics-copilot'],
     providerPrerequisitesVerified: true,
     providerProjectId: 'proj_Synthetic',
-    validUntil: new Date(start + 3590000).toISOString(),
+    validUntil: new Date(start + scopeMs).toISOString(),
     model: 'gpt-5.6-luna',
     capMicros: 250000000,
     maxInputTokens: 922000,
@@ -146,7 +149,7 @@ export function textFormalHostFixture({
           if (table === 'novelight_ai_runtime_settings')
             return {
               data: {
-                enabled: mode !== 'STOP-before-send',
+                enabled: state.enabled && mode !== 'STOP-before-send',
                 user_day_cap_micros: 250000000,
                 user_month_cap_micros: 250000000,
                 global_day_cap_micros: 250000000,
@@ -222,10 +225,12 @@ export function textFormalHostFixture({
       if (name === 'novelight_ai_claim_dispatch') {
         if (state.ledger.dispatch_claimed) return { data: false };
         state.ledger.dispatch_claimed = true;
+        if (mode === 'stop-after-claim') state.enabled = false;
         return { data: true };
       }
       if (name === 'novelight_ai_settle_usage') {
         state.settlements++;
+        if (settlementMs) await wait(settlementMs);
         if (mode === 'settlement-refused') return { data: false };
         state.ledger.status = 'settled';
         state.ledger.charged_micros = args.p_charged_micros;
@@ -245,7 +250,13 @@ export function textFormalHostFixture({
           if (url !== 'https://api.openai.com/v1/responses')
             throw Error('External request forbidden');
           state.posts++;
+          state.providerStartedAt = Date.now();
+          if (mode === 'provider-network-error')
+            throw Error('PRIVATE_SYNTHETIC_SENTINEL');
+          if (mode === 'unknown-receipt') return new Promise(() => {});
           if (providerMs) await wait(providerMs);
+          if (options.signal.aborted || providerMs >= 60000)
+            throw Error('Synthetic Provider deadline');
           const body = JSON.parse(options.body);
           if (
             body.store !== false ||
@@ -254,6 +265,8 @@ export function textFormalHostFixture({
           )
             throw Error('Unsafe request');
           if (mode === 'revoked-after-provider') state.revoked = true;
+          if (mode === 'disconnect-after-provider')
+            state.request.emit('aborted');
           const output = {
             'title-synopsis-ab': {
               items: [{ title: '架空の朝', description: '架空の旅' }]
@@ -302,6 +315,7 @@ export function textFormalHostFixture({
           authorization: 'Bearer ' + token
         }
       });
+      state.request = req;
       let status, response;
       await handler(req, {
         setHeader() {},

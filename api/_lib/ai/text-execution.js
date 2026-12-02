@@ -15,8 +15,7 @@ import {
 } from './supabase-store.js';
 import {
   createTrialOpenAiProvider,
-  createTrialReceiptRecorder,
-  TRIAL_TIMING
+  createTrialReceiptRecorder
 } from './prepublish-trial.js';
 import { createOfflineOwnerEvidenceReader } from './offline-evidence-review.js';
 import { createOfflineReaderEvidenceReader } from './offline-reader-evidence.js';
@@ -37,6 +36,22 @@ const digest = (value) =>
 const deny = () => {
   throw Error('AI_ACCESS_DENIED');
 };
+
+// General text execution only. The representative trial keeps TRIAL_TIMING.
+// 112s of phases fit within120s; known-receipt cleanup finishes within130s.
+export const TEXT_TIMING = Object.freeze({
+  profile: 'text',
+  prepareMs: 12000,
+  dispatchMs: 15000,
+  providerMs: 60000,
+  settlementMs: 10000,
+  reviewMs: 15000,
+  totalMs: 120000,
+  cleanupMs: 10000,
+  dbMs: 3000,
+  vercelSeconds: 150,
+  browserMs: 160000
+});
 
 export function createTextReaders({
   author,
@@ -155,10 +170,10 @@ export function createTextExecution({
   async function prepare(request, auth) {
     let timer;
     const limit = Math.min(
-      TRIAL_TIMING.prepareMs,
-      (scope.prepareDeadlineMs ?? now() + TRIAL_TIMING.prepareMs) - now(),
+      TEXT_TIMING.prepareMs,
+      (scope.prepareDeadlineMs ?? now() + TEXT_TIMING.prepareMs) - now(),
       Date.parse(scope.expiresAt) - now(),
-      (scope.absoluteDeadlineMs ?? now() + TRIAL_TIMING.totalMs) - now()
+      (scope.absoluteDeadlineMs ?? now() + TEXT_TIMING.totalMs) - now()
     );
     if (limit <= 0) deny();
     const prepared = await Promise.race([
@@ -191,11 +206,13 @@ export function createTextExecution({
     ) {
       if (
         operationId !== scope.operationId ||
-        !/^[a-f0-9]{64}$/.test(sourceHash || '')
+        !/^[a-f0-9]{64}$/.test(sourceHash || '') ||
+        Date.parse(scope.expiresAt) - now() <
+          TEXT_TIMING.totalMs + TEXT_TIMING.cleanupMs
       )
         deny();
       const absoluteDeadlineMs = Math.min(
-        scope.absoluteDeadlineMs ?? now() + TRIAL_TIMING.totalMs,
+        scope.absoluteDeadlineMs ?? now() + TEXT_TIMING.totalMs,
         Date.parse(scope.expiresAt)
       );
       // The already-authorized Router supplies the first prepared prompt. Do
@@ -232,7 +249,7 @@ export function createTextExecution({
         expectedSourceHash: sourceHash,
         reviewReauthorizesSource: true,
         timing: {
-          ...TRIAL_TIMING,
+          ...TEXT_TIMING,
           absoluteDeadlineMs,
           prepareDeadlineMs: scope.prepareDeadlineMs
         },
@@ -262,7 +279,7 @@ export function createTextExecution({
               inputMicrosPerMillion: scope.inputMicrosPerMillion,
               outputMicrosPerMillion: scope.outputMicrosPerMillion,
               priceValidUntil: scope.expiresAt,
-              timeoutMs: TRIAL_TIMING.providerMs
+              timeoutMs: TEXT_TIMING.providerMs
             }
           ]
         }
@@ -289,7 +306,7 @@ export function createTextExecution({
               new Promise((_, reject) => {
                 timer = globalThis.setTimeout(
                   () => reject(Error('AI_RECEIPT_UNAVAILABLE')),
-                  TRIAL_TIMING.cleanupMs
+                  TEXT_TIMING.cleanupMs
                 );
               })
             ]);

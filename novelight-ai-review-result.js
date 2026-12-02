@@ -1424,7 +1424,7 @@
     section.addEventListener('input', clear); section.addEventListener('change', clear);
     const send = async (body) => {
       const token = await verifyStagingInputActor(root, client, host, null);
-      const timer = doc.defaultView.setTimeout(() => abort.abort(), 95000);
+      const timer = doc.defaultView.setTimeout(() => abort.abort(), 160000);
       try {
         const r = await doc.defaultView.fetch('/api/ai-text-review', {method: 'POST', cache: 'no-store',
           credentials: 'same-origin', signal: abort.signal,

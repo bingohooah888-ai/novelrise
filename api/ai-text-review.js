@@ -11,7 +11,8 @@ import { evaluateOwnerSessionEvidence } from './_lib/ai/owner-session-evidence.j
 import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
 import {
   createTextReaders,
-  createTextExecution
+  createTextExecution,
+  TEXT_TIMING
 } from './_lib/ai/text-execution.js';
 
 const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
@@ -92,7 +93,8 @@ export function createAiTextReviewHandler({
   logDiagnostic = (event) => console.error(JSON.stringify(event))
 } = {}) {
   return async function handler(req, res) {
-    const absoluteDeadlineMs = now() + 75000;
+    const startedAt = now();
+    const absoluteDeadlineMs = startedAt + TEXT_TIMING.totalMs;
     applyAdminSecurityHeaders(res);
     const fail = (status, error) => res.status(status).json({ error });
     if (!textHostEnabled(env)) return fail(404, 'AI_DISABLED');
@@ -115,6 +117,8 @@ export function createAiTextReviewHandler({
     if (!token) return fail(401, 'AI_ACCESS_DENIED');
     let connected = true;
     let phase = 'authorization';
+    let failurePhase = null;
+    let failureCode = null;
     const timings = {};
     const stages = new Set([
       'authorization',
@@ -132,7 +136,19 @@ export function createAiTextReviewHandler({
       'validator',
       'response'
     ]);
-    const recordStage = (name, _error, elapsed) => {
+    const safeErrors = new Set([
+      'AI_EXECUTION_INTERRUPTED',
+      'AI_NETWORK_UNAVAILABLE',
+      'AI_PROVIDER_OUTCOME_UNCONFIRMED',
+      'AI_SETTLEMENT_UNAVAILABLE',
+      'AI_RECEIPT_UNAVAILABLE',
+      'AI_ACCESS_DENIED'
+    ]);
+    const recordStage = (name, error, elapsed) => {
+      if (error && failurePhase === null) {
+        failurePhase = phase;
+        failureCode = safeErrors.has(error.message) ? error.message : null;
+      }
       if (stages.has(name)) phase = name;
       if (stages.has(name) && Number.isSafeInteger(elapsed) && elapsed >= 0)
         timings[name] = (timings[name] || 0) + elapsed;
@@ -209,7 +225,7 @@ export function createAiTextReviewHandler({
             fetch: (url, options) =>
               globalThis.fetch(url, {
                 ...options,
-                signal: globalThis.AbortSignal.timeout(3000)
+                signal: globalThis.AbortSignal.timeout(TEXT_TIMING.dbMs)
               })
           }
         });
@@ -300,7 +316,7 @@ export function createAiTextReviewHandler({
         new Promise((_, reject) => {
           timer = globalThis.setTimeout(
             () => reject(Error('AI_TEXT_UNAVAILABLE')),
-            12000
+            Math.max(1, startedAt + TEXT_TIMING.prepareMs - now())
           );
         })
       ]).finally(() => globalThis.clearTimeout(timer));
@@ -330,7 +346,7 @@ export function createAiTextReviewHandler({
         previewHost: env.VERCEL_URL,
         staging: 'wmlzjgvxgoyrovdhbqbg',
         absoluteDeadlineMs,
-        prepareDeadlineMs: absoluteDeadlineMs - 75000 + 12000
+        prepareDeadlineMs: startedAt + TEXT_TIMING.prepareMs
       };
       const readers = createTextReaders({
         author,
@@ -381,7 +397,7 @@ export function createAiTextReviewHandler({
           outcome: 'delivered',
           phase: 'response',
           timings,
-          elapsedMs: now() - (absoluteDeadlineMs - 75000)
+          elapsedMs: now() - startedAt
         });
       return res
         .status(200)
@@ -394,8 +410,10 @@ export function createAiTextReviewHandler({
         event: 'ai_text_execution',
         outcome: 'refused',
         phase,
+        failurePhase,
+        failureCode,
         timings,
-        elapsedMs: now() - (absoluteDeadlineMs - 75000)
+        elapsedMs: now() - startedAt
       });
       // Never echo exception text, JWTs, request data or unvalidated output.
       if (code === 'AI_ACCESS_DENIED') return fail(403, code);

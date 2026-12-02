@@ -117,6 +117,9 @@ export function createAiRouter({
     );
     const expires = Date.parse(route.priceValidUntil);
     const started = now();
+    // Only the server-composed general text host opts into these finite limits.
+    // Trial and other existing routes retain the30s/75s ceilings.
+    const generalTextTiming = timing?.profile === 'text';
     if (
       !Number.isSafeInteger(started) ||
       !Number.isFinite(expires) ||
@@ -128,7 +131,7 @@ export function createAiRouter({
       route.maxOutputTokens < 16 ||
       !Number.isSafeInteger(route.timeoutMs) ||
       route.timeoutMs < 1000 ||
-      route.timeoutMs > 30000
+      route.timeoutMs > (generalTextTiming ? 60000 : 30000)
     ) {
       throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
     }
@@ -170,7 +173,8 @@ export function createAiRouter({
       timing &&
       (!Number.isSafeInteger(timing.absoluteDeadlineMs) ||
         timing.absoluteDeadlineMs <= started ||
-        timing.absoluteDeadlineMs - started > 75000 ||
+        timing.absoluteDeadlineMs - started >
+          (generalTextTiming ? 120000 : 75000) ||
         !['dispatchMs', 'settlementMs', 'reviewMs'].every(
           (k) =>
             Number.isSafeInteger(timing[k]) &&

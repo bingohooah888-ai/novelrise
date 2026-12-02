@@ -9,7 +9,7 @@
   },
   "functions": {
     "api/ai-text-review.js": {
-      "maxDuration": 90
+      "maxDuration": 150
     },
     "api/ai-prepublish-trial.js": {
       "maxDuration": 90
