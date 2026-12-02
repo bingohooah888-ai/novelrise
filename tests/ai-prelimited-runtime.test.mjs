@@ -491,7 +491,14 @@ test('unapplied SQL contracts retain STOP, global uniqueness, unknown reservatio
     'utf8'
   );
   assert.match(sql, /unique index[\s\S]*\(actor_id,request_hash\)/);
-  assert.match(sql, /where status='reserved' and dispatch_claimed/);
+  assert.match(
+    sql,
+    /where status='reserved' and \(dispatch_claimed or v_carried\)/
+  );
+  assert.match(
+    sql,
+    /and not\(v_carried and id='e7a12451-34a6-427d-bfb2-89fcffd8dd5d'\)/
+  );
   assert.equal(
     (sql.match(/pg_advisory_xact_lock\(471927,20261027\)/g) || []).length,
     2
