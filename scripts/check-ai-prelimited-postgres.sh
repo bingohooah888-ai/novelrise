@@ -8,6 +8,7 @@ export PGOPTIONS='-c statement_timeout=15000 -c lock_timeout=2000'
 DB=(psql -X -q -h 127.0.0.1 -U "${PGUSER:-postgres}" -d novelight_migration_replay -v ON_ERROR_STOP=1)
 "${DB[@]}" -f reports/sql/novelight_ai_prelimited_runtime_PROPOSAL.sql
 "${DB[@]}" -f tests/rls/ai-prelimited-runtime.sql
+"${DB[@]}" -f tests/rls/ai-text-carried-reservation.sql
 "${DB[@]}" -f reports/sql/novelight_ai_prepublish_trial_PROPOSAL.sql
 "${DB[@]}" -f tests/rls/ai-prepublish-trial.sql
 "${DB[@]}" -f reports/sql/novelight_ai_prepublish_trial_STOP.sql

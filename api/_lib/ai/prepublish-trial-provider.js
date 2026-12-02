@@ -12,6 +12,39 @@ export const TEXT_BATCH_BUDGET = Object.freeze({
   reservationMicros: 250000000,
   maxRuntimeCapMicros: 338886259
 });
+// A single, separately approved Staging carry-over. This does not settle,
+// release or reuse the old operation. Its full ceiling remains in every cap,
+// even after a later evidence-based settlement. No other unknown is exempt.
+export const TEXT_CARRIED_RESERVATION = Object.freeze({
+  id: 'e7a12451-34a6-427d-bfb2-89fcffd8dd5d',
+  actorId: '5ba99840-d3e9-4761-8986-9d33b13b79a3',
+  featureKey: 'prepublish-check',
+  workId: 5991,
+  requestHash:
+    '95a639a4cc3e594970e234ee9e54f9b067b7d9990694d3438030da06efc7bd2b',
+  runtimeCapMicros: 588886259,
+  totalMicroUSD: 1500000,
+  historicalAllowanceMicroUSD: 84789
+});
+export function isCarriedTextReservation(row) {
+  const c = TEXT_CARRIED_RESERVATION;
+  const charged = Number(row?.charged_micros);
+  return (
+    row?.id === c.id &&
+    row.actor_id === c.actorId &&
+    row.feature_key === c.featureKey &&
+    Number(row.work_id) === c.workId &&
+    row.request_hash === c.requestHash &&
+    Number(row.ceiling_micros) === TEXT_BATCH_BUDGET.reservationMicros &&
+    row.dispatch_claimed === true &&
+    ['reserved', 'settled'].includes(row.status) &&
+    row.charged_micros !== null &&
+    row.charged_micros !== undefined &&
+    Number.isSafeInteger(charged) &&
+    charged >= 0 &&
+    charged <= TEXT_BATCH_BUDGET.reservationMicros
+  );
+}
 export const operationHash = (actorId, operationId) =>
   createHash('sha256')
     .update(JSON.stringify({ actorId, operationId: operationId.toLowerCase() }))
@@ -67,22 +100,62 @@ export function createExistingClaimVerifier({
           .eq('singleton', 1)
           .abortSignal(globalThis.AbortSignal.timeout(3000))
           .maybeSingle();
-        return (
-          !settings.error &&
-          settings.data?.enabled === true &&
-          [
-            'user_day_cap_micros',
-            'user_month_cap_micros',
-            'global_day_cap_micros',
-            'global_month_cap_micros'
-          ].every((k) => {
-            const cap = Number(settings.data[k]);
-            return (
+        if (settings.error || settings.data?.enabled !== true) return false;
+        const caps = [
+          'user_day_cap_micros',
+          'user_month_cap_micros',
+          'global_day_cap_micros',
+          'global_month_cap_micros'
+        ].map((k) => Number(settings.data[k]));
+        if (
+          caps.every(
+            (cap) =>
               Number.isSafeInteger(cap) &&
               cap > 0 &&
               cap <= TEXT_BATCH_BUDGET.maxRuntimeCapMicros
-            );
-          })
+          )
+        )
+          return true;
+        if (
+          !caps.every(
+            (cap) => cap === TEXT_CARRIED_RESERVATION.runtimeCapMicros
+          ) ||
+          ceiling !== TEXT_BATCH_BUDGET.reservationMicros ||
+          r.id === TEXT_CARRIED_RESERVATION.id
+        )
+          return false;
+        // One additional bounded metadata read only in carry-over mode. The
+        // reserve/claim RPCs enforce the same exception under their existing
+        // advisory lock; this independently rechecks it immediately pre-send.
+        const pending = await serviceClient
+          .from('novelight_ai_usage_requests')
+          .select(
+            'id,actor_id,work_id,feature_key,request_hash,status,dispatch_claimed,ceiling_micros,charged_micros'
+          )
+          .or(`id.eq.${TEXT_CARRIED_RESERVATION.id},status.eq.reserved`)
+          .limit(3)
+          .abortSignal(globalThis.AbortSignal.timeout(3000));
+        if (
+          pending.error ||
+          !Array.isArray(pending.data) ||
+          pending.data.length > 2 ||
+          !pending.data.some(isCarriedTextReservation)
+        )
+          return false;
+        return (
+          pending.data.filter((row) => row.id !== TEXT_CARRIED_RESERVATION.id)
+            .length === 1 &&
+          pending.data.some(
+            (row) =>
+              row.id === r.id &&
+              row.status === 'reserved' &&
+              row.dispatch_claimed === true &&
+              row.actor_id === r.actor_id &&
+              row.request_hash === r.request_hash &&
+              row.feature_key === r.feature_key &&
+              row.work_id === r.work_id &&
+              Number(row.ceiling_micros) === ceiling
+          )
         );
       }
       let timer;

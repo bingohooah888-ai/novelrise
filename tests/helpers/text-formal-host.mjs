@@ -16,7 +16,10 @@ export function textFormalHostFixture({
   dataMs = 0,
   providerMs = 0,
   settlementMs = 0,
-  scopeMs = 3590000
+  scopeMs = 3590000,
+  carriedReservation = null,
+  runtimeCapMicros = 250000000,
+  otherPending = null
 } = {}) {
   const wait = (ms) =>
     new Promise((resolve) => globalThis.setTimeout(resolve, ms));
@@ -102,12 +105,21 @@ export function textFormalHostFixture({
         select: () => q,
         eq: () => q,
         in: () => q,
+        or: () => q,
         order: () => q,
         abortSignal: () => q,
-        async limit() {
+        limit() {
           count(table + '.select');
+          if (table === 'novelight_ai_usage_requests')
+            return {
+              abortSignal: async () => ({
+                data: [carriedReservation, state.ledger, otherPending].filter(
+                  Boolean
+                )
+              })
+            };
           if (table !== 'episodes') throw Error('Unexpected synthetic list');
-          return {
+          return Promise.resolve({
             data: [
               {
                 id: 71,
@@ -119,7 +131,7 @@ export function textFormalHostFixture({
                 content: '架空の原稿'
               }
             ]
-          };
+          });
         },
         update: (value) => {
           patch = value;
@@ -150,11 +162,11 @@ export function textFormalHostFixture({
             return {
               data: {
                 enabled: state.enabled && mode !== 'STOP-before-send',
-                user_day_cap_micros: 250000000,
-                user_month_cap_micros: 250000000,
-                global_day_cap_micros: 250000000,
+                user_day_cap_micros: runtimeCapMicros,
+                user_month_cap_micros: runtimeCapMicros,
+                global_day_cap_micros: runtimeCapMicros,
                 global_month_cap_micros:
-                  mode === 'excess-batch-cap' ? 338886260 : 250000000
+                  mode === 'excess-batch-cap' ? 338886260 : runtimeCapMicros
               }
             };
           if (table === 'novelight_ai_usage_requests') {
