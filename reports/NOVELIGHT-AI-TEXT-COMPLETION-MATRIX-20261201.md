@@ -21,6 +21,8 @@
 
 最終局所回帰90件PASS（新規分類15項目を含む）、実ChromeのPC/モバイル新規画面2件PASS、Prettier3.9.8/変更ファイルESLint/diff check PASS。Auth各1.4秒・DB各350msの非課金実hostで拒否後の再確認も成立し、prepare込み31495ms、execute25481ms、validator4247ms/revalidation4250ms（Providerは即時合成）。成功経路の通信追加0。個別不合格時だけ新しい認可/source boundaryを追加し、15秒review・絶対120秒内で成立しない場合はSTOPする。通常成功・Provider30.857秒の既存証拠を保持し、実AIは反復しない。
 
+初回候補CIでは旧generic message固定の3件が新しい分類に一致せず失敗。期待値を原文変更/セッション変更=hash、失効=authorization、読取不能=sourceと具体化し、秘密例外の非露出も維持。該当Reader2ファイル26件PASS、アプリ本体への追加変更0。新候補固有CIはこの期待値修正を含めて確認する。
+
 今回は実AI/計数/資格/Preview/実DB/設定/認証変更/購入0。会計18件（settled17/reserved1）・receipt・永続claim・旧250円予約は既存証拠を保持し、実DBへ再確認接続していない。正式完成0/33、入力実証28/33、既存技術PASS12/32を維持。#2895凍結/#2999保持/#3000 Draft、一般Gate A NO-GO。
 
 ### 次回最大16機能の一括再開条件・承認案

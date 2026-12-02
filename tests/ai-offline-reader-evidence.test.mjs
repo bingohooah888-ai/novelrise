@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createOfflineReaderEvidenceReader } from '../api/_lib/ai/offline-reader-evidence.js';
 import { createOfflineOwnerEvidenceReader } from '../api/_lib/ai/offline-evidence-review.js';
 import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-review.js';
+import { aiReviewCode } from '../api/_lib/ai/context.js';
 
 const ACTOR = '11111111-1111-4111-8111-111111111111';
 const OWNER = '22222222-2222-4222-8222-222222222222';
@@ -283,7 +284,7 @@ test('novel bible reuses the owner reader and existing inference validator', asy
   await assert.rejects(api.prepare(request, { token: TOKEN }));
 });
 test('unknown progress, forged selection and other-work rows fail closed', async () => {
-  for (const change of [
+  for (const [index, change] of [
     (s) => {
       s.history = [];
     },
@@ -302,12 +303,14 @@ test('unknown progress, forged selection and other-work rows fail closed', async
     (s) => {
       s.active = false;
     }
-  ]) {
+  ].entries()) {
     const { state, reader } = fixture();
     change(state);
     await assert.rejects(
       reader.prepare('spoiler-safe-recap', selection, TOKEN),
-      /AI_OFFLINE_READER_SOURCE_UNAVAILABLE/
+      (error) =>
+        aiReviewCode(error) ===
+        (index === 4 ? 'AI_REVIEW_AUTHORIZATION' : 'AI_REVIEW_SOURCE')
     );
   }
   const { reader } = fixture();
@@ -378,7 +381,7 @@ test('a source unpublished or edited during loading is rejected before prompt de
     state.mutateAfterEpisodes = () => change(state);
     await assert.rejects(
       reader.prepare('spoiler-safe-recap', selection, TOKEN),
-      /AI_OFFLINE_READER_SOURCE_UNAVAILABLE/
+      (error) => aiReviewCode(error) === 'AI_REVIEW_SOURCE'
     );
   }
 });
