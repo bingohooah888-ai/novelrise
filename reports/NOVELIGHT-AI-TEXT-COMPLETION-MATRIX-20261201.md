@@ -1,5 +1,222 @@
 # NOVELIGHT：32テキスト機能の完成条件（2026-12-03更新）
 
+## 2026-12-03 未完成9機能の回答契約最適化（非課金候補）
+
+基準ee3d967c、同じDraft PR #3000。正式完成4/33（自然文検索・作品発見・サムネイル提案・人物整合性）、技術13/32、入力28/33、31会計（settled30/旧reserved1）とreceipt/永続claimを維持。実AI/資格/Preview/実DB/認証/プラン/購入/本番の操作0。合成PASSを正式完成へ加算しない。
+
+- 位置付き引用の変更対象は未完成の作品分析、時系列伏線、執筆支援、公開前チェック、宣伝支援、仮想読者、出版準備の7件だけ。AIはepisodeIdと完全引用を返し、正式Readerが再認可・requestHashを照合した後、実際にProviderへ提示した当該話の原文projectionだけで完全一致検索する。唯一の位置をUTF-16 offsetへ確定し、既存UIのquote/offset/sourceHash契約へ返す。引用不存在/重複一致（重なった反復も含む）/別話/提示外を拒否。曖昧検索・Unicode/改行正規化・推測補正なし。
+- 従来形式のoffset付き回答も、完全一致が一意かつ指定offsetと一致する場合だけ互換受理。誤offsetを黙って修正しない。既存の件数/文字数/byte/重複/overlap/再認可/原文revision制限は維持する。完成済み人物整合性・読者/管理者等の旧offset契約やpromptは変更していない。
+- 非機密の固定コードにEPISODE / NOT_FOUND / AMBIGUOUS / RANGE / OFFSETを追加。旧6件の実回答が存在しないため、今回その直接原因を再分類したとは扱わない。合成入力で初めて各拒否条件を区別できた証拠であり、旧EVIDENCE拒否の内訳は未確定。
+- 作品カルテは単一話のkind/key/summary/evidence契約を維持しoffsetやepisodeIdを要求しない。提示本文内の連続引用（最大160）と12候補/重複キー制限を明記。繰返し出現する引用でも位置を割り当てない固有契約なので、位置付き引用と同じ一意性制約を増設していない。引用不存在・提示範囲外・文字数を固定コードで区別。
+- 時系列伏線はitems→kind/first/second/observation、first/second→episodeId/quoteの正確な入れ子JSON例を提示。例の架空ID/文言を実出典として使わないこと、回想と時間矛盾を混同しないことを明記。余分キー/平坦化/配列/enum不一致は引き続き拒否。
+- 出版準備はplot/character/setting/themeの意味を明記し、時刻差や回想単独をthemeにしない、根拠のない分類枠は埋めないよう指示を整合。意味的品質は既存5項目の表示中評価を維持し、構造合格だけで品質PASSにしない。
+- タイトル・あらすじは元の人物/目的/設定/展開を保持する生成指示へ最小修正。品質計画は実メタデータのtitle/descriptionが指定QUALITY_INPUTS.metadataと完全一致し、入力hashが一致しなければ生成前拒否。評価基準名/hashだけでは承認しない。raw入力は計画metadataへ保存しない。現5991の既存運営テスト用メタデータは指定の青い鍵caseと異なるため、今回これを変更/生成していない。次回も不一致ならこの1機能だけ送信前保留にする。
+
+### 非課金検証・影響
+
+新規21項目PASS：9機能の実モデル風合成回答、絵文字/CRLF/結合文字の完全一致、誤引用/複数/重なった反復/範囲/文字数/余分キー/overlap/改訂/所有者、作品カルテ固有条件、時系列schema、出版の意味的不合格、タイトルの指定入力不一致を検証。正式host/Reader/Router/receipt/settle/validatorを通す新規6項目で、200→UI互換形式、固定コード422→metadata/消去条件後だけ継続可能を確認（外部IOのみ合成）。実モデルの合格率改善は未実証。
+
+既存の直接影響範囲47件・prompt/品質/画面session35件PASS。分類の新コードに伴う既存期待値2件を更新して局所PASS。Prettier3.9.8、変更ファイルESLint、diff check PASS。一般host/Router/Provider/認証/原子的予算/claim/STOP/精算/期限の本体変更なし。追加外部通信0・新依存0。作品カルテの提示範囲projectionは候補ごとの再計算を1回へ集約した。
+
+既存ローカル検証制御のみ、品質pinを全prepare時と実行直前に接続し、実入力hashも一致確認する。タイトルの所有者限定readと指定入力不一致はProvider送信前に独立保留できる。新拒否コードを既存応答捕捉へ追加し、個別不合格を共通異常へ誤分類しない。これは未実行のローカルcontrol差分で、既存の会計結果/旧runを上書きしない。復元専用12分、表示→品質→metadata確認→消去、共通異常STOPは維持する。
+
+### 分析3件の最小入力条件（案のみ、再探索/水増しなし）
+
+分析支援・継続分析の正式RPC母数は開始50以上、継続10以上、未継続10以上を同時に満たす必要がある。最小例50/10（未継続40）。継続分析は同一作品の正式第1→2話と第1話本文に限定。作者成長は同じ条件を当期/前期の双方で満たす必要があり、最小50/10を2期。Standard/Premiumの実権限、同じ正式集計経路と観測窓が必要。直近の0件という既存証拠は再調査しない。既存運営作者2件だけではこの母数を保証できず、適格コホートと副作用のない正式記録経路が確保されるまでは独立保留。直接集計行insert、架空の大量閲覧/利用者、SCOUT/XP等の変化や閾値緩和で満たす案は採用しない。
+
+### 次の一括品質実証条件（今回未承認・未実行）
+
+候補CI/CodeQL/WebKit合格後の新SHAを対象に、完成4件を除いた9件のうち、指定sourceと品質計画が事前一致するものだけ各最大1生成・同一Preview/資格/認証で逐次実行する案。まず全prepare+品質入力pinを確認し、不一致を解消できないタイトル等は送信前保留して他の適格ケースを止めない。作品本文8ケースは承認された非公開品質下書きの合成STORY_BODYを使用する。タイトルを9件目に含めるには、指定metadataの実入力を運営所有の専用fixtureへ安全に用意しID限定復元できる別途承認が必要（既存作品の無断書換えなし）。Provider上限変更、資格1件/直前確認、保護Preview1回、最小SQL/設定、必要時の対象作者認証復旧、一時Standard/下書き/完全復元は次の明示承認まで行わない。
+
+料金式・固定モデル・入力出力上限・各250円予約・全4cap588886259・通常他経路STOP・旧250円予約保持を維持。過去の$0.0100安全側既知分＋旧不明最大$0.515211＋今回10件の保守的$0.0407747=$0.5659857という既存証拠を基準に、次回の実行前に既存使用/契約と新規枠を照合する。新規合算最大$0.90なら総最大$1.4659857≤$1.50（将来の承認上限案であり利用確約なし）。予約できない次の1件は送信前停止し、9件完遂を優先してcapを上げない。未知結果/共通異常/新未精算でSTOP、retry/fallback/計数/追加購入なし。
+
+実回答はvalidator→正式表示中の独立意味的評価→metadata flush/readback→消去→完成判定。個別拒否は終端receipt/正式精算/再認可/原文hash/metadata/消去がすべて成立した場合だけ残件継続。終了時STOP/予算0/scope無効、資格/session失効、Provider$1、plan/ID限定fixture/SQL/設定復元、Preview API/公開404、会計全31件+追加分とreceipt/claimを保持。一般Gate A NO-GO、#2895凍結/#2999保持/#3000 Draft。本番/main/新規PRなし。
+
+
+## 2026-12-03 残12機能の品質実証・最終結果（現時点の正式完成4/33）
+
+基準HEAD `ee3d967c7191ce70fe21e2f3e883ff4c1b1b5a09` / #3000 Draft維持。アプリ変更・commit/push・CI再実行・追加購入は0。既存正式完成3件（自然文検索・作品発見・サムネイル提案）は再生成・再試験していない。作者成長レポートは独立保留。
+
+### 実行条件・事前prepare
+
+Supabase MCPでStaging `wmlzjgvxgoyrovdhbqbg` の疎通・必要権限・元定義/owner/ACL・復元経路を先に確認。保護Preview `dpl_8M4i2FHgMQerziZYgp6Wa8YKZequ`（`https://novelrise-e8tjdxns8-ranobe1.vercel.app`）1件でREADY・候補SHA・Staging・保護・実Chrome・Vercel150秒を確認した。正式確認後の専用資格1件は非表示で対象ブランチSecretへ直接格納した。
+
+全12件を有料送信前にprepare確認。10件成功。分析支援/継続分析の2件は実JWTの正式RPC・同じ正式Reader・現session・所有者・Standard・安定した開始0/継続0を照合し、小標本による送信前拒否と証明したため独立保留。新たな不明障害として無視していない。10件とも実行直前に再prepare・再認可・source hash照合を行い、新操作IDで各1POST、逐次実行。固定モデル/出力4096/各250円全額予約/全4cap588886259/送信直前STOP/正式精算を維持。retry・fallback・計数は0。
+
+### 今回の機能別最終判定
+
+| 機能 | 判定 | HTTP / execute ms | 根拠と残条件 |
+| --- | --- | --- | --- |
+| character-consistency：人物整合性 | **PASS・正式完成+1** | 200 / 25930 | 同日同一人物の17歳/18歳矛盾を二引用で検出、別人物の誤検出なし。validator→表示中の品質5項目PASS→metadata flush確認→消去。 |
+| title-synopsis-ab：タイトル・あらすじ案 | **未実証（完成加算0）** | 200 / 17388 | 実表示の5項目はPASS。ただし事前rubricの「鍵返却の旅」に対し実入力は既存運営テスト作品のメタデータ。期待入力の不一致が最終照合で判明したため、完成判定を保留へ訂正。元の表示中判定を履歴として保持し、後から基準を変更しない。 |
+| publishing-preparation：出版準備 | FAIL | 200 / 28481 | validatorはPASS。時刻矛盾/回想の文章をthemeとする分類の妥当性を認められず、関連性/事実性FAIL。評価metadata成功後消去。 |
+| novel-bible：作品カルテ | FAIL | 422 / 31463 | AI_RESPONSE_EVIDENCE。個別回答拒否、終端receipt/精算/再認可/原文同一性/metadata/消去を確認。 |
+| work-analysis：作品分析 | FAIL | 422 / 52604 | AI_RESPONSE_EVIDENCE。上記と同じ個別拒否条件を確認。 |
+| promotion-assistant：宣伝支援 | FAIL | 422 / 32461 | AI_RESPONSE_EVIDENCE。個別拒否条件を確認。 |
+| writing-assistant：執筆支援 | FAIL | 422 / 50666 | AI_RESPONSE_EVIDENCE。個別拒否条件を確認。 |
+| prepublish-check：公開前チェック | FAIL | 422 / 49231 | AI_RESPONSE_EVIDENCE。個別拒否条件を確認。 |
+| virtual-beta-reader：仮想読者 | FAIL | 422 / 35258 | AI_RESPONSE_EVIDENCE。個別拒否条件を確認。 |
+| timeline-foreshadowing：時系列・伏線 | FAIL | 422 / 55004 | AI_RESPONSE_SCHEMA。個別拒否条件を確認。 |
+| analytics-copilot：分析支援 | 未実証・独立保留 | prepare拒否 / Provider0 | 小標本。適格データの作成・再探索なし。 |
+| reader-dropoff-analysis：継続分析 | 未実証・独立保留 | prepare拒否 / Provider0 | 小標本。適格データの作成・再探索なし。 |
+
+今回の最終内訳は正式PASS1、FAIL8、未実証3。表示中の意味的品質PASSは2だが、タイトル・あらすじ案を正式完成へ二重に加算しない。人物整合性は運営の合成陽性/誤検出防止ケースでのStaging完成であり、実ユーザー作品全般の品質保証や一般公開を意味しない。拒否7件のraw回答は保持していないため、引用offset・JSONキー等の具体的な誤りは確定できない。閉じた診断コード以上の原因を推測しない。個別不合格を再生成せず残件へ進んだ。
+
+### 会計・料金・認証変更
+
+生成10件、入力4585 / 出力21379token。全10件に終端receipt・dispatch claim・正式settledがある。内部精算合計10943381microJPY（10.943381円）は保守的な内部原価でありカード請求額ではない。今回の保守的モデル料金上限合計$0.0407747、標準token式の計算値$0.0265718。旧不明最大$0.515211と既知分安全側$0.0100を含む今回までの保守的総額は$0.5659857で、承認総最大$1.50以内。新規枠$0.90も未超過。
+
+公式画面は今回資格 `key_0xfhKCzxqrn66fKI` で$0.02表示。要求7件/入力3104/出力13723の集計段階であり、10件全体の公式合算確定・個別請求照合とは扱わない。確認目的の追加生成なし。カードJPY/為替/税/手数料の確定額・今回Preview従量額は未確定。追加購入0・自動補充OFF保持。
+
+既存作者5991の正式Auth Admin再設定は1回（資格変更あり、パスワード非保存）。6041作者の再設定は0。5991作者の一時Standard・非公開品質下書き9307のみ使用し、公開8151の上書き/コメント作成/trigger停止/RLS緩和/一般利用者変更は0。
+
+会計は31件（settled30 / reserved1）。旧未精算e7a12451の250円予約とclaimをそのまま保持、新規未知/未精算は0。元21会計の指紋 `bb60a5f5f6b3e4b04d53b1e2dd2d5204` とclaim index指紋 `4f384f8a6c4b8e39eba76c9fb1c7c4d5` は不変。会計・receipt・永続claim・冪等性記録の直接書換え/削除なし。
+
+### 後片付けと制御側の留保
+
+arm12:19:13 JST、生成終了/cleanup開始12:32:12。生成期限12:49:13より約17分前に生成を終え、復元専用12分を確保した。STOP/全4cap0/scope無効・5991session失効を先行し、最終復元照合12:48:37、Vercel照合12:47:51。新たな生成・再送なし。
+
+自動cleanupを全面PASSとはしない。fixture/observer/runtimeの制御結果にfalseと実状態の不一致があり、runtime復元のDO区切りを検証用String.replaceが変形した問題も記録。下書き削除/observer削除は実DBで既に完了していたため繰り返さず、Free復元を確認した。自動承認レビューはreserve/claim復元を「元定義を照合していない置換」として拒否した。保存原本と現行の定義hash・owner・ACL・STOPを先に照合した限定復元へ変更し、承認済みの元定義だけを復帰した。回避や一般権限緩和はしていない。
+
+最終実状態：専用資格Revoked、Provider強制上限$1、追加購入0。一時branch設定17件を記録ID限定削除、branch残存0・既存107設定の指紋 `a3ccfdb34e9a66df77a6ff2fa7c87e69dacdf5f37d75f6f22cc6f2d5ad38ddfe` 一致。Preview削除・Deployment API404・公開URL404。Free/profile復元、下書き9307残存0、active test session0、observer/private schema不存在、reserve/claimの元定義hash/owner/ACL一致。XP/ポイント/バッジ/フォロー/既存業務の保護指紋 `66641bb0c31546103bea5d0e981c7f5c` と業務指紋 `2a7c0f10d94a00108c09aa4c20956d5b` 一致。意図して保持する31会計/receipt/claim/旧予約は残存0の対象外。
+
+### 安全8要件・進捗・最短の残工程
+
+| 必須安全要件 | 今回の証拠/留保 |
+| --- | --- |
+| 意図しない実行防止 | 全prepare先行、直前再認可/hash、対象10件各1POST。旧合格3件の再生成0。 |
+| 予算超過防止 | 原子的250円予約/全4cap/総$1.50を保持、実精算後に次へ。Provider制限だけに依存しない。 |
+| 重複実行防止 | 新操作ID/永続claim保持、retry/fallback0。 |
+| 不正アクセス/非公開境界 | 実JWT・正式session・所有者/Standard・原文同一性。一般利用者への昇格0。 |
+| 機密残存防止 | raw本文/回答/JWT/秘密非保存、品質metadata確認後消去、Secret/資格/session削除。 |
+| 同時実行/切断/期限 | 逐次1件、一般経路の有限期限維持。今回の未知結果0。既存切断検証を反復していない。 |
+| STOP時拒否 | 開始前/終了後STOP・予算0/scope無効。限定中のみ承認scope。 |
+| 異常時安全停止 | 個別回答拒否と共通異常を区別。初回cleanupの全面自動成功は未達、実状態照合後の手動復元まで完了。一般NO-GO維持。 |
+
+候補36 / 正式開発33 / 保留3。Staging入力28/33、実AI技術PASS13/32を維持、**Staging正式完成4/33**（旧3件+人物整合性）。一般Gate AはNO-GO。今回の追加SDK/DB通信数は独立計測しておらず、過去の118→28を今回の新実測として転載しない。executeは17.388〜55.004秒、個別7拒否でも残件へ継続し、同一10機能の再生成を削減した。
+
+次は有料再試験ではなく、6件のEVIDENCE拒否と1件のSCHEMA拒否を既存contract/prompt/validator・合成入力でまとめて局所照合し、出版準備の分類品質とタイトル入力case不一致を同時に解消する必要がある。raw回答を保存していない以上、今回の回答内容を復元したと扱わない。評価基準と実sourceの一致を有料開始前の検証制御へ追加する最小対応、既存cleanupの文字列置換/結果照合だけを修正し、新規基盤を作らない。作者成長/分析2・コメント2・管理者9・不足入力5・実Premium・画像は独立保留し、不存在の再探索をしない。
+
+次の最小一括承認案（未実行）：
+
+> 完成4機能を再試験せず、ee3d967cの既存証拠と閉じた拒否コードに基づき、未完成9件のprompt/validator契約と品質入力の一致、既存検証制御の復元文字列処理・実状態確認を非課金で一括照合する。必要な最小修正・局所回帰まで承認し、アプリ変更が必要なら同じDraft PRへの候補差分/候補CIを提示する。新たな有料生成・資格・Preview・DB変更・追加購入は行わない。旧予約1件と31会計/receipt/claimは保持、STOP/予算0/scope無効、Provider$1、一般NO-GOを維持する。
+
+詳細証拠：root `artifacts/pr3000-quality-remaining-live-20261203.json` / `artifacts/pr3000-quality-remaining-final-postcheck-20261203.json` / `artifacts/pr3000-quality-remaining-vercel-cleanup-20261203.json`。初回cleanup失敗と最終判定訂正の履歴も保持。以下の「3/33」「未送信」は各旧時点の記録であり、最新値は本節。
+
+
+## 2026-12-03 残12機能再開前の局所確認（未発行・未配備）
+
+合格済み自然文検索・作品発見・サムネイル提案は候補から除外し、再生成/再試験しない。HEAD `ee3d967c7191ce70fe21e2f3e883ff4c1b1b5a09` とアプリコードを維持。アプリ変更・commit/push・CI再実行は0。Supabase MCPでStaging疎通、postgres権限、STOP/予算0/scope無効、21会計/予約1件、reserve/claimの元定義hash/owner/ACL/復元権限を先に確認した。
+
+作者成長の正式RPC定義はauthenticated実行可、30日分の日次行と当期/前期の反復総数を返す。正式Readerは本人・所有作品・Standard以上・現sessionを再確認し、反復総数を二重加算せず小標本を抑制する。失敗時刻の前後と現在のread-only診断では当期/前期の開始・継続はすべて0。実Readerを用いた新規局所再現で、認証/所有者/Standard/sessionを固定して0集計は`AI_REVIEW_SOURCE`拒否、適格な100/60・100/70集計はprepare成功。これは個別入力に確実な拒否条件が存在する証拠であり、旧HTTP503の唯一の原因の確定や実JWTの新規証拠にはしない。適格入力を追加作成しないため作者成長は保留、未送信作者12機能を優先する。
+
+検証制御だけを修正：有料生成前に全12件の正式画面prepareを確認し、各実行時も新しいprepare/再認可/source hash照合を行う。prepare-onlyではexecuteを通信段階でも拒否。分析2件が503の場合、実JWTの正式RPC・同一Reader・現session/所有者/Standard・安定した小標本入力を別途証明できた場合のみ独立保留し、証明不能/不明/共通異常はSTOPする。Provider生成前の未知失敗を単にHELDへ変換しない。
+
+生成可能時間は最大30分、scope/UTC/JST境界の12分前で早期終了し、最低1ケースの安全な時間がない場合はarm拒否。元の45分の全体制御上限も有限に維持。終了時に既存STOP→session失効→ID限定下書き削除/plan復元→observer復元→reserve/claim元定義/owner/ACL照合を順に実行し、MCP復元・資格失効・設定削除・Preview404までrootが確認する。独立Worker/スケジューラ等は増設していない。新規局所確認は通常復元、下書き削除失敗時もplan/observer/runtime復元を継続、期限/短時間拒否、prepare-only送信禁止、直前hash一致、不明prepareのSTOP。合格済み共通試験を再実行していない。
+
+既存3生成を含む既知分を安全側$0.0100、旧不明最大$0.515211、新規最大$0.90として総最大$1.425211≤$1.50。これは実JPY確定値ではない。既存250円全額予約/全4cap588886259を維持。正式完成3/33・技術PASS13/32・入力28/33・会計21件/旧250円予約を維持。資格/Preview/Provider上限/実DB変更/新規生成/購入はこの準備工程で0。専用資格の発行直前確認を提示済み、実行プロセスの時計は承認待ち中に開始しない。
+
+局所記録：root `artifacts/pr3000-growth-local-diagnosis-20261203.json` / `artifacts/pr3000-quality-control-local-check-20261203.json` / `artifacts/pr3000-quality-remaining-preflight-20261203.json`。#2895凍結/#2999保持/#3000 Draft、一般Gate A NO-GO。
+
+## 2026-12-03 MCP経路での実品質検証：3機能Staging正式完成（前回）
+
+HEAD `ee3d967c7191ce70fe21e2f3e883ff4c1b1b5a09`、#3000 Draftを維持。アプリ修正・commit/push・CI再実行は0。前回CLIの500を反復せず、Supabase MCPで事前にStaging疎通・postgres権限・必要オブジェクト・元定義/owner/ACL・適用/復元経路をread-only確認した。検証用制御だけを既存MCPへの有限の受け渡しへ変更し、新規外部基盤・資格経路を作っていない。
+
+保護Preview `dpl_5poDS6b2YWGUpyXPuPjunocNWNdM`（`https://novelrise-3ls6bt5tq-ranobe1.vercel.app`）はREADY/SHA/Staging/保護302/実Chrome/150秒を確認後、必要なreserve/claimの2定義差分とprivate-session observerを適用。既存作者2名を正式Auth Adminで各1回再設定し、実JWT・正式session存在を確認。5991作者の一時Standardと非公開品質下書き9306を使用。一般利用者/公開8151/コメント/trigger/RLSの変更は0。
+
+### 機能別結果
+
+| 機能 | 今回結果 | 生成POST | 完成加算 |
+| --- | --- | --- | --- |
+| natural-search-ai | PASS：HTTP200、許可された正式候補の選択、validator、品質5項目、metadata記録、画面消去 | 1 | 1 |
+| discovery-assistant | PASS：HTTP200、同意済み候補/既存順、validator、品質5項目、metadata記録、画面消去 | 1 | 1 |
+| thumbnail-coordinator | PASS：HTTP200、許可active素材5件/正しいlayer、validator、品質5項目、metadata記録、画面消去 | 1 | 1 |
+| author-growth-report | 未実証：prepare HTTP503、8860ms。原因未確定。入力不足/小標本抑制と断定しない | 0 | 0 |
+| novel-bible | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| work-analysis | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| character-consistency | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| timeline-foreshadowing | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| promotion-assistant | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| virtual-beta-reader | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| publishing-preparation | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| writing-assistant | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| prepublish-check | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| title-synopsis-ab | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| analytics-copilot | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+| reader-dropoff-analysis | 未実証：未送信、検証制御期限到達 | 0 | 0 |
+
+PASS3件は自由文の架空参照回答を流用せず、実validator後の許可候補ID/順位/素材layerという客観条件を表示中に評価した。品質metadataには全5項目PASS、実source/answer hash、rubric、実操作ID、記録時刻、消去確認、formalCompleteが残る。raw回答・本文・JWT・秘密値は保存/チャット転送していない。未生成の自由文12件を品質合格へ加算しない。3件のStaging正式完成と一般公開/一般Gate A解禁は区別する。
+
+### 実測・会計・公式利用照合
+
+| 機能 | execute応答ms | prepare/品質/消去を含む制御ms | 入力/出力token | 内部精算microJPY |
+| --- | ---: | ---: | ---: | ---: |
+| natural-search-ai | 18153 | 28504 | 186 / 93 | 89799 |
+| discovery-assistant | 19847 | 28067 | 181 / 65 | 75722 |
+| thumbnail-coordinator | 24875 | 34982 | 2203 / 275 | 685562 |
+
+新台帳 `36795572-1882-461a-b884-fc572bae8315` / `617d247d-39bb-414a-857b-318442f06014` / `678f5e2c-a340-4431-b08d-50174ce61918` はすべて正式settled・終端receipt・dispatch claim保持。公式専用資格 `key_BBVbhfvQxyOnG874` の集計3要求/入力2570/出力433はreceipt合計と一致し、公式支出表示$0.0011。サムネイルreceiptのcacheWriteTokens=2200も保持。標準料金を無条件に当てた架空の個別請求は設定しない。新規保守的モデル会計上限合計$0.0020644、内部精算合計851083microJPY（0.851083円）は実ドル請求・カードJPY請求と別。個別確定請求/為替/税等の最終円額とVercel従量費は未確定。追加購入0・計数0・retry/fallback0。
+
+会計は21件（settled20・reserved1）、旧18件全体の指紋 `dc966fa3e4b14c98bb06088f88a5a6ba` とclaim定義指紋 `4f384f8a6c4b8e39eba76c9fb1c7c4d5` は不変。旧e7a12451の250円予約・claimはreservedのまま保持し、新規未精算は0。実会計/receipt/claimの削除・直接更新・claim解除はしていない。
+
+### 検証制御の中断と後片付けの留保
+
+制御開始08:06:31 JST、arm08:11:03。3生成は08:11〜08:13に完了。author-growth prepare503後は追加生成していない。前回ターンで進行が止まった後、制御は50分の期限で終了し、09:01:32までにsession2件失効・実Chrome終了は成功した。しかしroot側MCP受け渡しが稼働していないため、SQLを要する自動STOP/fixture/observer復元はタイムアウトし未完だった。これを「自動後片付けPASS」と扱わない。今回の続行で11:22にSTOP/予算0を明示実施し、以降の完全復元を11:40までに確認した。停止/復元が遅れた事実を初回cleanup失敗記録とともに保持する。承認済み生成時間/日境界を越える追加送信はなく、期限切れpolicyと失効sessionで送信資格は残らず、実会計も3件以外増加していない。
+
+最終確認：専用資格公式Revoked、Provider強制上限$1へ復元、自動補充OFF不変。Previewを削除しAPI/公開URL404。一時17設定を記録ID限定で削除、branch残存0・既存107設定の指紋一致。下書き9306削除/付随行残存0、作者Free/profile指紋復元、XP/ポイント/バッジ/フォロー/既存業務の保護指紋 `66641bb0c31546103bea5d0e981c7f5c` 一致。reserve/claim元定義hash/owner/ACL一致、observer/private schema不存在。STOP・全4予算0・scope無効、active test session0。会計21件と旧予約は意図した保持対象で「残存0」の対象外。
+
+安全8要件は既存合格証拠を再利用。今回の3件で認証/認可・原子的予約・claim・送信直前STOP・既知receipt/精算・validator/入力結果消去を確認。機密残存防止は非保存と最終資格/Secret削除で確認。一方、prepare503の原因分類と、制御終了後の即時DB STOP/完全復元の自動性は未達であり、一般Gate AはNO-GOを維持する。新規安全基盤を増設して解決した扱いにはしない。
+
+最新進捗：候補36 / 正式開発33 / 保留3。Staging入力実証28/33。実AI技術PASSは既存12/32へ、以前未送信だったdiscovery-assistantのみ新たに加算して **13/32**。既存技術PASSの自然文検索/サムネイルを二重加算しない。Staging正式完成 **3/33**（自然文検索・作品発見・サムネイル提案）。読者4・読者層分析・コメント2・管理者9・実Premium・画像1の未解決条件は従前どおり独立保持。#2895凍結/#2999保持/#3000 Draft、HEAD不変。
+
+### 次の最小一括承認案（未実行）
+
+> 合格3機能を再生成せず、同じee3d967c候補の未送信作者12機能を各最大1生成で検証する。author-growthのprepare503は非課金で原因段階と独立性を先に確認し、未確定の共通異常のまま有料送信しない。アプリ修正/commit/CI再実行は行わない。検証制御は共通異常時の即時STOPと、終了時MCP復元を確認するまで完了扱いにしない。追加の保護Preview1回・専用資格1件（直前確認/非表示直接格納/終了時失効）、5991所有の既存運営テスト作者のみ必要時Auth Admin再設定1回、一時Standard/非公開品質下書き1話と完全復元を承認する。6041作者の再設定は不要。旧250円予約/21会計/receipt/claim保持、全4cap588886259/各250円全額予約/固定モデル等を維持。今回済み3件の保守的$0.0020644を元の新規$0.90枠から差し引き、次の新規合算を最大$0.8979、旧不明/既存使用を含む総最大$1.50とする。購入0/自動補充OFF、専用上限一時$1.50→終了時$1復元、逐次/各1POST/60分以内/日境界前/計数・retry・fallbackなし。品質評価→metadata確認→消去の順序、証明済み個別不合格だけ残件継続、共通異常/新たな未知ではSTOP。全設定/SQL/plan/ID限定データ/資格/session/Preview404まで完全復元し、全会計を保持する。一般Gate A NO-GO、本番/main/新規PR/基盤は禁止。
+
+詳細証拠はroot作業領域 `artifacts/pr3000-text-quality-ee3d967c-mcp-live-20261203.json` / `artifacts/pr3000-quality-mcp-provider-20261203.json`。旧実行/初回cleanup失敗の記録は削除していない。
+
+## 2026-12-03 ee3d967c品質実証：配備確認後・SQL適用前に停止（前回実行結果）
+
+対象HEAD `ee3d967c7191ce70fe21e2f3e883ff4c1b1b5a09`、Draft PR #3000。今回承認の専用資格1件・保護Preview1回は使用済み。合格済みCI・共通安全試験・代表試験を再実行していない。アプリ変更・commit・pushは0。
+
+専用資格 `novelight-quality-ee3d967c-20261203`（追跡ID `key_I1Ph7la4HHbs5RCX`）を1件だけ発行し、秘密値を出力・キャプチャ・ファイル保存せず、対象branch専用Secretへ直接格納。公式画面とメタデータでSecret/Preview/対象branchを確認した。Preview `dpl_BrCVb99FLtbWBcBxBpr9Dzdm348v`（`https://novelrise-mhc0mrhlu-ranobe1.vercel.app`）はREADY・対象SHA・Staging `wmlzjgvxgoyrovdhbqbg`・匿名アクセス302保護・実Chrome接続・Vercel150秒を確認。
+
+続くruntime適用前のread-only snapshotが、既存Supabase CLIの `Initialising login role...` に続くHTTP500 / `Failed to run sql query` で失敗した。errorEventIdは `012946dc68364354858b49bd60fb4e5a`。関数定義取得・SQL適用フラグに到達していない。アプリ、Provider、validatorの不良と断定しない。認証再設定・Standard化・下書き作成・arm・生成には進まず、同じ失敗の再試行や追加配備を行わず終了した。検証プロセスは発行承認前から50分の有限期限で稼働しており、READY時には残り約2分だった。再開時は承認待ち時間を生成可能時間へ混入させず、十分な実行時間を確保する。
+
+| 今回の対象 | 品質判定 | 生成POST |
+| --- | --- | --- |
+| novel-bible | 未実証：SQL適用前停止 | 0 |
+| work-analysis | 未実証：SQL適用前停止 | 0 |
+| character-consistency | 未実証：SQL適用前停止 | 0 |
+| timeline-foreshadowing | 未実証：SQL適用前停止 | 0 |
+| promotion-assistant | 未実証：SQL適用前停止 | 0 |
+| virtual-beta-reader | 未実証：SQL適用前停止 | 0 |
+| publishing-preparation | 未実証：SQL適用前停止 | 0 |
+| writing-assistant | 未実証：SQL適用前停止 | 0 |
+| prepublish-check | 未実証：SQL適用前停止 | 0 |
+| title-synopsis-ab | 未実証：SQL適用前停止 | 0 |
+| thumbnail-coordinator | 未実証：SQL適用前停止 | 0 |
+| natural-search-ai | 未実証：SQL適用前停止 | 0 |
+| discovery-assistant | 未実証：SQL適用前停止 | 0 |
+| analytics-copilot | 未実証：SQL適用前停止 | 0 |
+| reader-dropoff-analysis | 未実証：SQL適用前停止 | 0 |
+| author-growth-report | 未実証：SQL適用前停止 | 0 |
+
+### 費用・原状復帰・安全要件
+
+- Provider公式7日表示$0.0078を安全側$0.0079とし、旧不明$0.515211＋新規最大$0.90との合算上限は$1.423111≤$1.50。今回の生成/計数API/購入は0、モデル実行増分$0。Preview従量費は集計未確定であり、追加0円を確定扱いしない。事前Vercel付帯クレジットは$1.24/$20使用、既存クレジット内の合理的見込みで1配備した。
+- 専用資格は公式行でRevoked・最終使用Neverを確認。Provider強制上限$1.50→$1へ復元・強制有効を確認。自動補充OFFを変更していない。
+- Preview削除後、Deployment API404・公開URL404。作成17設定を記録ID限定で削除。対象branch残存0・既存107設定の指紋一致。Production・共通Preview・他branch変更なし。
+- SQL/認証/plan/業務データの変更0、作成データ0・作成session0のため、そのrollback/失効対象は発生していない。private observer/schemaは開始時同様不存在。
+- 正式Supabase接続による終了時read-only確認でSTOP・全4予算0・scope無効。会計18件/予約1件、旧250円予約とclaim、会計/claim/業務指紋は開始前と一致。会計指紋 `dc966fa3e4b14c98bb06088f88a5a6ba`、claim定義指紋 `4f384f8a6c4b8e39eba76c9fb1c7c4d5`、業務指紋 `2a7c0f10d94a00108c09aa4c20956d5b`。
+- 安全8要件：意図しない実行=0POST、予算=未arm/0維持、重複=claim保持、アクセス=限定Preview保護/DB未変更、機密残存=資格失効/Secret削除/本文保存0、切断・期限=生成開始前停止、STOP拒否=STOP/scope無効維持、障害時停止=CLI500後未送信。今回実AI成功の証拠としては加算しない。
+
+詳細証拠：root作業領域 `artifacts/pr3000-text-quality-ee3d967c-live-20261203.json` と `artifacts/pr3000-quality-ee3d967c-provider-20261203.json`。正式完成0/33、入力実証28/33、既存技術PASS12/32、候補36/開発33/保留3を維持。コメント2・管理者9・不足入力5・Premium・画像は独立保留。#2895凍結/#2999保持/#3000 Draft、一般Gate A NO-GO。
+
+### 次の最小一括承認案（未実行）
+
+> 同じee3d967c候補・品質基準・予算/停止/復元条件を維持し、最大16機能の未実施品質検証を再開する。使用済み分に代えて保護Preview追加1回・専用資格追加1件（発行直前確認・非表示直接格納・終了時失効）を承認する。Supabase CLI一時ロールのHTTP500はアプリの失敗と扱わず、必要最小SQLは利用可能な正式Supabase接続で対象/権限を確認して実施する。新規基盤・アプリ追加修正・既存試験反復は行わない。発行承認待ちを試験時間に算入して実行余裕を失わないよう検証を開始する。既存の未使用承認である必要最小SQL・既存作者2名の必要時各1認証復旧・一時Standard・下書き1話/完全復元を継続する。旧250円予約/claimを保持、総最大$1.50/新規$0.90/250円全額予約/全4cap588886259、各最大1生成・逐次・期限・品質評価順・個別不合格継続/共通未知STOPを維持。追加購入0。終了時$1上限/STOP/予算0/資格・session失効/設定・データ・SQL復元/Preview404/全会計保持を確認する。
+
 ## 2026-12-03 回答検証・失敗分類の最小修正（非課金候補）
 
 直前のProvider30.857秒・終端receipt・正式精算・公式usage一致は固定証拠として保持。実回答が残っていないため、旧writing-assistantの具体的なJSON/引用/offset不良を根本原因と断定しない。確認できた障害はReader→connected→Router→hostの多重generic catchが認可/原文/hash/回答失敗を混同し、個別不合格か共通異常かを判別できなかったことである。

@@ -133,13 +133,13 @@ test('actual evidence prompt and validator agree on decoded UTF-16 offsets, Japa
     ],
     [
       JSON.stringify({ items: [{ ...item, offset: item.offset - 1 }] }),
-      'AI_RESPONSE_EVIDENCE'
+      'AI_RESPONSE_EVIDENCE_OFFSET'
     ],
     [
       JSON.stringify({
         items: [{ ...item, offset: body.indexOf('e\u0301'), quote: 'é' }]
       }),
-      'AI_RESPONSE_EVIDENCE'
+      'AI_RESPONSE_EVIDENCE_OFFSET'
     ],
     [JSON.stringify({ items: [item, item] }), 'AI_RESPONSE_DUPLICATE'],
     [
@@ -253,7 +253,7 @@ test('writing evidence failure is isolated after source reload; overlapping edit
   };
   for (const [items, code] of [
     [[item, item], 'AI_RESPONSE_DUPLICATE'],
-    [[{ ...item, offset: 0 }], 'AI_RESPONSE_EVIDENCE']
+    [[{ ...item, offset: 0 }], 'AI_RESPONSE_EVIDENCE_OFFSET']
   ]) {
     const f = textFormalHostFixture({
       sourceBody: body,

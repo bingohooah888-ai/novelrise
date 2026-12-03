@@ -1,7 +1,10 @@
 // Verification-only sequencing. Never imported by the application or Provider.
 // Validated text stays in process memory; the writer receives closed metadata.
 import { createHash } from 'node:crypto';
-import { QUALITY_RUBRICS } from '../fixtures/ai-quality-cases.mjs';
+import {
+  QUALITY_RUBRICS,
+  QUALITY_INPUTS
+} from '../fixtures/ai-quality-cases.mjs';
 import { AI_REVIEW_CODES } from '../../api/_lib/ai/context.js';
 
 // Verification control only: not an execution permission or a model retry.
@@ -78,7 +81,8 @@ export function pinQualityPlan({
   caseId,
   inputHash,
   sourceHash,
-  synthetic = false
+  synthetic = false,
+  sourceInput
 }) {
   const rubric = QUALITY_RUBRICS[featureKey];
   if (
@@ -88,6 +92,19 @@ export function pinQualityPlan({
     !/^[a-f0-9]{64}$/.test(sourceHash || '')
   )
     throw Error('QUALITY_PLAN_REQUIRED_BEFORE_GENERATION');
+  if (featureKey === 'title-synopsis-ab' && (!synthetic || sourceInput)) {
+    // Evaluation control only. A rubric name/hash cannot prove that the real
+    // selected metadata is the predeclared case. Never persist this input.
+    const expected = QUALITY_INPUTS.metadata;
+    if (
+      !sourceInput ||
+      Object.keys(sourceInput).sort().join(',') !== 'description,title' ||
+      sourceInput.title !== expected.title ||
+      sourceInput.description !== expected.description ||
+      inputHash !== digest(sourceInput)
+    )
+      throw Error('QUALITY_INPUT_CASE_MISMATCH');
+  }
   return Object.freeze({
     featureKey,
     caseId,
