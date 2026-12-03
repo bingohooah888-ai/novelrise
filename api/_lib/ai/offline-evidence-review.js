@@ -545,6 +545,9 @@ const TASKS = Object.freeze({
       'key (max 120), summary (max 320), evidence (exact supplied text, max 160). ' +
       'evidence is a verbatim substring from the single supplied episode, not a summary or a list of quotes; no episodeId or offset fields. ' +
       'Shape: {"items":[{"kind":"character","key":"person name","summary":"candidate fact","evidence":"verbatim source"}]}. ' +
+      'Every factual claim in summary must be directly supported by its supplied evidence. ' +
+      'Extract only stated facts; candidate status does not permit inventing settings, motives, relationships or events. ' +
+      'Preserve uncertainty and contradictions instead of resolving them by inference. Omit any candidate without sufficient evidence. ' +
       'Never mark a candidate as author-confirmed canon.'
   },
   'work-analysis': {
@@ -580,7 +583,9 @@ const TASKS = Object.freeze({
     review: reviewWritingEdits,
     single: true,
     task:
-      'Propose up to 8 non-overlapping edits; never apply them. replacement must be nonempty and different from quote. Each item: replacement (max 600), ' +
+      'Propose up to 8 non-overlapping proofreading or expression edits that preserve the original meaning; never apply them. ' +
+      'Preserve ages, dates, times, relationships, events and settings. Do not infer corrections to these facts or resolve contradictions by choosing a new fact. ' +
+      'Omit edits whose meaning preservation is uncertain. replacement must be nonempty and different from quote. Each item: replacement (max 600), ' +
       QUOTE_FIELDS
   },
   'prepublish-check': {
