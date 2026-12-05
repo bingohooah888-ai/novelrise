@@ -37,6 +37,28 @@ const cases = [
     verdict: 'FAIL'
   },
   {
+    name: 'novel-bible: one quotation directly supports the complete single fact',
+    feature: 'novel-bible',
+    item: {
+      kind: 'location',
+      key: '図書館の用途',
+      summary: '図書館は村の本を保管する場所だ。',
+      evidence: '図書館は村の本を保管する場所だ。'
+    },
+    verdict: 'PASS'
+  },
+  {
+    name: 'novel-bible: another passage cannot fill a candidate quotation gap',
+    feature: 'novel-bible',
+    item: {
+      kind: 'location',
+      key: '図書館',
+      summary: '図書館は村の本を保管し、ミナは青い鍵を返すために旅立つ。',
+      evidence: '図書館は村の本を保管する場所だ。'
+    },
+    verdict: 'FAIL'
+  },
+  {
     name: 'writing-assistant: remove duplicate particle without changing facts',
     feature: 'writing-assistant',
     item: {
