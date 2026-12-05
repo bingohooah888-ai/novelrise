@@ -1,3 +1,4 @@
+import { AiReviewError, rethrowAiReview } from './context.js';
 // Offline contracts only. No provider, route, database, or log ingestion.
 // Callers must establish the principal and scope from trusted server records.
 import { createHash } from 'node:crypto';
@@ -22,8 +23,8 @@ const SERVICES = [
 ];
 const CLASSES = ['4xx', '5xx', 'timeout', 'render_failed'];
 
-function invalid() {
-  throw new Error('AI_OFFLINE_AGGREGATE_INVALID');
+function invalid(code = 'AI_RESPONSE_SCHEMA') {
+  throw new AiReviewError(code, 'AI_OFFLINE_AGGREGATE_INVALID');
 }
 
 function exactFields(value, keys) {
@@ -39,12 +40,13 @@ function count(value) {
 
 function parseOutput(text, keys) {
   if (typeof text !== 'string') invalid();
-  if (Buffer.byteLength(text, 'utf8') > 8000) invalid();
+  if (!text.trim()) invalid('AI_RESPONSE_EMPTY');
+  if (Buffer.byteLength(text, 'utf8') > 8000) invalid('AI_RESPONSE_LENGTH');
   let result;
   try {
     result = JSON.parse(text);
   } catch {
-    invalid();
+    invalid('AI_RESPONSE_JSON');
   }
   exactFields(result, keys);
   return result;
@@ -562,9 +564,15 @@ export function prepareOfflineAggregatePrompt(feature, input) {
 }
 
 export function reviewOfflineAggregateResponse(feature, input, response) {
-  exactFields(response, ['requestHash', 'modelText']);
-  const prepared = prepareAggregate(feature, input);
-  if (response.requestHash !== prepared.requestHash) invalid();
+  let prepared;
+  try {
+    exactFields(response, ['requestHash', 'modelText']);
+    prepared = prepareAggregate(feature, input);
+  } catch (error) {
+    rethrowAiReview(error, 'AI_REVIEW_SOURCE');
+  }
+  if (response.requestHash !== prepared.requestHash)
+    invalid('AI_REVIEW_REQUEST_HASH');
   return prepared.review(response.modelText);
 }
 
@@ -574,7 +582,8 @@ export function reviewOfflineAggregateResponse(feature, input, response) {
 function createOfflineAdminReadReview({ supabase, env }, feature) {
   async function load(req, res) {
     const user = await requireAdmin({ req, res, supabase, env });
-    if (typeof user?.id !== 'string' || !user.id) invalid();
+    if (typeof user?.id !== 'string' || !user.id)
+      invalid('AI_REVIEW_AUTHORIZATION');
     let snapshot;
     if (feature === 'report-triage') {
       const rows = await loadReportSummaries(supabase);
@@ -616,7 +625,7 @@ function createOfflineAdminReadReview({ supabase, env }, feature) {
       invalid();
     }
     const current = await requireAdmin({ req, res, supabase, env });
-    if (current?.id !== user.id) invalid();
+    if (current?.id !== user.id) invalid('AI_REVIEW_AUTHORIZATION');
     const input = {
       principal: { id: user.id, isAdmin: true },
       snapshot
@@ -628,23 +637,26 @@ function createOfflineAdminReadReview({ supabase, env }, feature) {
   return Object.freeze({
     async catalog(req, res) {
       const actor = await requireAdmin({ req, res, supabase, env });
-      if (typeof actor?.id !== 'string' || !actor.id) invalid();
+      if (typeof actor?.id !== 'string' || !actor.id)
+        invalid('AI_REVIEW_AUTHORIZATION');
       return {};
     },
     async prepare(req, res) {
       try {
         const { prepared } = await load(req, res);
         return prepared;
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(req, res, response) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         const { input } = await load(req, res);
+        failure = 'AI_REVIEW_BOUNDARY';
         return reviewOfflineAggregateResponse(feature, input, response);
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });
@@ -668,7 +680,8 @@ export function createOfflineAdminIncidentReader({
 } = {}) {
   async function load(selection, req, res) {
     const user = await requireAdmin({ req, res, supabase, env });
-    if (typeof user?.id !== 'string' || !user.id) invalid();
+    if (typeof user?.id !== 'string' || !user.id)
+      invalid('AI_REVIEW_AUTHORIZATION');
     exactFields(selection, ['days']);
     const { days } = selection;
     if (![1, 7, 30].includes(days)) invalid();
@@ -695,7 +708,7 @@ export function createOfflineAdminIncidentReader({
       ]
     };
     const current = await requireAdmin({ req, res, supabase, env });
-    if (current?.id !== user.id) invalid();
+    if (current?.id !== user.id) invalid('AI_REVIEW_AUTHORIZATION');
     const prepared = prepareOfflineAggregatePrompt('error-log-summary', input);
     const requestHash = aggregateDigest([prepared.requestHash, start, until]);
     return { input, prepared, requestHash, start, until };
@@ -705,7 +718,8 @@ export function createOfflineAdminIncidentReader({
     async catalog(scope, req, res) {
       exactFields(scope, []);
       const actor = await requireAdmin({ req, res, supabase, env });
-      if (typeof actor?.id !== 'string' || !actor.id) invalid();
+      if (typeof actor?.id !== 'string' || !actor.id)
+        invalid('AI_REVIEW_AUTHORIZATION');
       return {};
     },
     async prepare(selection, req, res) {
@@ -715,15 +729,18 @@ export function createOfflineAdminIncidentReader({
           prompt: value.prepared.prompt,
           requestHash: value.requestHash
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(selection, req, res, response) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         exactFields(response, ['requestHash', 'modelText']);
         const value = await load(selection, req, res);
-        if (value.requestHash !== response.requestHash) invalid();
+        if (value.requestHash !== response.requestHash)
+          invalid('AI_REVIEW_REQUEST_HASH');
+        failure = 'AI_REVIEW_BOUNDARY';
         const result = reviewOfflineAggregateResponse(
           'error-log-summary',
           value.input,
@@ -738,8 +755,8 @@ export function createOfflineAdminIncidentReader({
           from: value.start,
           until: value.until
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });
@@ -755,7 +772,8 @@ export function createOfflineAdminKpiReader({
 } = {}) {
   async function load(selection, req, res) {
     const user = await requireAdmin({ req, res, supabase, env });
-    if (typeof user?.id !== 'string' || !user.id) invalid();
+    if (typeof user?.id !== 'string' || !user.id)
+      invalid('AI_REVIEW_AUTHORIZATION');
     exactFields(selection, ['days']);
     const { days } = selection;
     if (![7, 30, 90].includes(days)) invalid();
@@ -791,7 +809,7 @@ export function createOfflineAdminKpiReader({
       })
     );
     const after = await requireAdmin({ req, res, supabase, env });
-    if (after?.id !== user.id) invalid();
+    if (after?.id !== user.id) invalid('AI_REVIEW_AUTHORIZATION');
     const input = {
       principal: { id: user.id, isAdmin: true },
       snapshot: { days, rows }
@@ -810,7 +828,8 @@ export function createOfflineAdminKpiReader({
     async catalog(scope, req, res) {
       exactFields(scope, []);
       const actor = await requireAdmin({ req, res, supabase, env });
-      if (typeof actor?.id !== 'string' || !actor.id) invalid();
+      if (typeof actor?.id !== 'string' || !actor.id)
+        invalid('AI_REVIEW_AUTHORIZATION');
       return {};
     },
     async prepare(selection, req, res) {
@@ -820,15 +839,18 @@ export function createOfflineAdminKpiReader({
           prompt: value.prepared.prompt,
           requestHash: value.requestHash
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(selection, req, res, response) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         exactFields(response, ['requestHash', 'modelText']);
         const value = await load(selection, req, res);
-        if (value.requestHash !== response.requestHash) invalid();
+        if (value.requestHash !== response.requestHash)
+          invalid('AI_REVIEW_REQUEST_HASH');
+        failure = 'AI_REVIEW_BOUNDARY';
         const result = reviewOfflineAggregateResponse(
           'kpi-anomaly',
           value.input,
@@ -844,8 +866,8 @@ export function createOfflineAdminKpiReader({
           from: value.start,
           until: value.until
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });

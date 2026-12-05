@@ -4,6 +4,51 @@
 const MAX_EPISODES = 12;
 const MAX_CONTEXT_CHARS = 24000;
 
+// Closed diagnostic vocabulary only. No cause, source, model text or raw
+// exception is carried across review/host boundaries. A response code may
+// escape a Reader only after fresh authorization, source reload and hash match.
+export const AI_REVIEW_CODES = Object.freeze([
+  'AI_REVIEW_AUTHORIZATION',
+  'AI_REVIEW_SOURCE',
+  'AI_REVIEW_REQUEST_HASH',
+  'AI_REVIEW_BOUNDARY',
+  'AI_RESPONSE_JSON',
+  'AI_RESPONSE_SCHEMA',
+  'AI_RESPONSE_EVIDENCE',
+  'AI_RESPONSE_EVIDENCE_EPISODE',
+  'AI_RESPONSE_EVIDENCE_NOT_FOUND',
+  'AI_RESPONSE_EVIDENCE_AMBIGUOUS',
+  'AI_RESPONSE_EVIDENCE_RANGE',
+  'AI_RESPONSE_EVIDENCE_OFFSET',
+  'AI_RESPONSE_DUPLICATE',
+  'AI_RESPONSE_LENGTH',
+  'AI_RESPONSE_EMPTY'
+]);
+export class AiReviewError extends Error {
+  constructor(code, legacyMessage = code) {
+    super(legacyMessage);
+    this.code = AI_REVIEW_CODES.includes(code) ? code : 'AI_REVIEW_BOUNDARY';
+  }
+}
+export function aiReviewCode(error) {
+  return error instanceof AiReviewError && AI_REVIEW_CODES.includes(error.code)
+    ? error.code
+    : null;
+}
+export function rethrowAiReview(error, fallback = 'AI_REVIEW_BOUNDARY') {
+  if (error?.message === 'AI_ACCESS_DENIED')
+    throw new AiReviewError('AI_REVIEW_AUTHORIZATION');
+  const code = aiReviewCode(error);
+  // During reload even a lower-level validator failure concerns trusted source
+  // or configuration, not the model. Never reclassify it as an isolated answer.
+  if (
+    code &&
+    (fallback === 'AI_REVIEW_BOUNDARY' || !code.startsWith('AI_RESPONSE_'))
+  )
+    throw error;
+  throw new AiReviewError(fallback);
+}
+
 export function assertAiWorkAccess({ principal, novel, audience }) {
   if (!principal?.id || !novel?.id) {
     throw new Error('AI_ACCESS_DENIED');

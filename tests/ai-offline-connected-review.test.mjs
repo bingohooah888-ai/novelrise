@@ -91,7 +91,7 @@ test('held features and mismatched responses fail closed', async () => {
   }
   const request = { featureKey: 'work-analysis', selection: {} };
   await assert.rejects(api.prepare(request, auth), {
-    message: 'AI_OFFLINE_HANDOFF_UNAVAILABLE'
+    code: 'AI_REVIEW_SOURCE'
   });
   await assert.rejects(api.review(request, auth, candidate));
 });

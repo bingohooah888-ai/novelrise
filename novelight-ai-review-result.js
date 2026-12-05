@@ -4,6 +4,13 @@
 (() => {
   'use strict';
   const labels = Object.freeze({
+    novel_bible_candidates: '作品カルテの確認候補',
+    character_source_excerpts: '既読範囲の人物情報',
+    source_excerpts_only: '既読範囲の振り返り',
+    source_terms_only: '既読範囲の用語',
+    spoiler_warning_candidates: 'ネタバレ注意の確認候補',
+    observed_aggregate_only: '作品内の新規・再訪比較',
+    art_generation_candidate: 'AI画像の確認候補',
     work_analysis_candidates: '作品分析の候補',
     character_consistency_candidates: '人物設定の確認候補',
     timeline_foreshadowing_candidates: '時系列・伏線の確認候補',
@@ -34,6 +41,12 @@
 
   const fields = Object.freeze({
     title: 'タイトル',
+    summary: '候補の説明',
+    evidence: '根拠の原文',
+    term: '用語',
+    group: '観測群',
+    width: '幅',
+    height: '高さ',
     kind: '種別',
     perspective: '観点',
     observation: '確認仮説',
@@ -96,6 +109,12 @@
   function addRecord(parent, row) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return;
     for (const name of Object.keys(fields)) add(parent, name, row[name]);
+    if (typeof row.factKind === 'string') add(parent, 'kind', row.factKind);
+    if (typeof row.factKey === 'string') add(parent, 'key', row.factKey);
+    if (row.factPayload && typeof row.factPayload === 'object') {
+      add(parent, 'summary', row.factPayload.summary);
+      add(parent, 'evidence', row.factPayload.evidence);
+    }
     if (Array.isArray(row.passages)) {
       for (const passage of row.passages.slice(0, 2)) {
         addRecord(parent, passage);
@@ -103,10 +122,50 @@
     }
   }
 
+  const renderedImages = new WeakMap();
+  function clearResult(container) {
+    renderedImages.get(container)?.();
+    container.replaceChildren();
+  }
+
+  function renderImageCandidate(container, result) {
+    const doc = container.ownerDocument;
+    const win = doc.defaultView;
+    const encoded = result.pngBase64;
+    if (typeof encoded !== 'string' || encoded.length > 5592408 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ||
+        !Number.isSafeInteger(result.width) || !Number.isSafeInteger(result.height) ||
+        result.width < 1 || result.height < 1 || result.width > 4096 || result.height > 4096 || result.width * result.height > 4194304 ||
+        typeof win?.atob !== 'function' || !win.URL?.createObjectURL) return false;
+    let bytes;
+    try { const binary = win.atob(encoded); bytes = Uint8Array.from(binary, character => character.charCodeAt(0)); } catch { return false; }
+    if (bytes.length > 4194304 || bytes.length < 24 ||
+        ![137,80,78,71,13,10,26,10].every((value,index) => bytes[index] === value)) return false;
+    const dimensions = new DataView(bytes.buffer);
+    if (dimensions.getUint32(16) !== result.width || dimensions.getUint32(20) !== result.height) return false;
+    const url = win.URL.createObjectURL(new win.Blob([bytes], { type: 'image/png' }));
+    const image = doc.createElement('img');
+    image.alt = 'AI生成画像の候補。権利・内容の確認前で未公開です。';
+    image.width = result.width; image.height = result.height; image.style.maxWidth = '100%'; image.style.height = 'auto';
+    const clear = () => clearResult(container);
+    const restore = event => { if (event.persisted !== false) clear(); };
+    const dispose = () => {
+      win.URL.revokeObjectURL(url); image.removeAttribute('src');
+      win.removeEventListener('pagehide', clear); win.removeEventListener('pageshow', restore);
+      win.removeEventListener('popstate', clear); doc.removeEventListener('visibilitychange', clear);
+      renderedImages.delete(container);
+    };
+    renderedImages.set(container, dispose);
+    win.addEventListener('pagehide', clear); win.addEventListener('pageshow', restore);
+    win.addEventListener('popstate', clear); doc.addEventListener('visibilitychange', clear);
+    image.addEventListener('error', () => { if (renderedImages.get(container) === dispose) clear(); }, { once: true });
+    image.src = url; container.appendChild(image);
+    return true;
+  }
+
   function render(container, envelope) {
     // Clear old content before checking any new response. Never keep stale
     // private results when a request fails or the caller clears the panel.
-    container.replaceChildren();
+    clearResult(container);
     if (!visibleReviewHost(container)) return false;
     const result = envelope?.result;
     if (!result || !Object.hasOwn(labels, result.kind)) return false;
@@ -121,6 +180,13 @@
     // Do not display arbitrary fields, credentials, hashes, HTML or URLs.
     addRecord(container, result);
     const limits = {
+      novel_bible_candidates: '作者が確認する候補です。正式設定への保存や自動確定はしません。',
+      character_source_excerpts: '確認済みの既読話だけを参照します。',
+      source_excerpts_only: '選択した既読範囲の原文抜粋です。',
+      source_terms_only: '選択した既読範囲に登場する用語だけを示します。',
+      spoiler_warning_candidates: '内容の詳細は表示せず、コメントの注意候補だけを示します。',
+      observed_aggregate_only: '露出経由の10秒閲覧記録です。属性や原因を推測しません。',
+      art_generation_candidate: 'AI生成画像の候補です。権利・内容の確認後も自動公開しません。',
       work_analysis_candidates: '分析は原文に基づく確認候補であり、作品の評価点ではありません。',
       character_consistency_candidates: '2つの引用箇所を確認してください。矛盾の確定ではありません。',
       timeline_foreshadowing_candidates: '本文の記載順は物語内の時系列を証明しません。',
@@ -179,7 +245,7 @@
     }
     let displayedItems = 0;
     let hasCollection = false;
-    for (const key of ['items', 'selections', 'excerpts', 'hypotheses']) {
+    for (const key of ['items', 'selections', 'excerpts', 'hypotheses', 'groups']) {
       if (!Array.isArray(result[key])) continue;
       hasCollection = true;
       for (const row of result[key].slice(0, 12)) {
@@ -197,6 +263,9 @@
       empty.textContent = '表示できる確認候補はありません。問題がないことの証明ではありません。';
       container.appendChild(empty);
     }
+    if (result.kind === 'art_generation_candidate' && !renderImageCandidate(container, result)) {
+      clearResult(container); return false;
+    }
     return true;
   }
 
@@ -206,6 +275,13 @@
   // No raw manuscript, comment body, inquiry body, auth token or model prompt
   // can be passed through this selection object.
   const inputSpecs = Object.freeze({
+    'novel-bible': ['作品カルテ', 'novel_bible_candidates', ['novelId', 'episodeIds']],
+    'target-reader-analysis': ['読者層分析', 'observed_aggregate_only', ['novelId', 'days']],
+    'who-is-this-character': ['この人物は誰？', 'character_source_excerpts', ['novelId', 'episodeIds', 'characterName']],
+    'spoiler-safe-recap': ['既読範囲の振り返り', 'source_excerpts_only', ['novelId', 'episodeIds']],
+    'spoiler-safe-glossary': ['既読範囲の用語集', 'source_terms_only', ['novelId', 'episodeIds']],
+    'spoiler-comment-detection': ['コメントのネタバレ注意', 'spoiler_warning_candidates', ['novelId', 'episodeIds', 'commentIds', 'referenceEpisodeIds']],
+    'art-generation': ['画像生成の準備', 'art_generation_candidate', ['novelId', 'purpose', 'brief', 'rightsConfirmed']],
     "work-analysis": [
       "作品分析",
       "work_analysis_candidates",
@@ -416,6 +492,7 @@
   });
   const pageFeatures = Object.freeze({
     "story-notes.html": [
+      "novel-bible",
       "work-analysis",
       "character-consistency",
       "timeline-foreshadowing",
@@ -428,14 +505,17 @@
       "prepublish-check"
     ],
     "novel-edit.html": [
+      "art-generation",
       "thumbnail-coordinator",
       "title-synopsis-ab"
     ],
     "analytics.html": [
+      "target-reader-analysis",
       "analytics-copilot",
       "reader-dropoff-analysis",
       "author-growth-report"
     ],
+    "episode.html": ["who-is-this-character", "spoiler-safe-recap", "spoiler-safe-glossary", "spoiler-comment-detection"],
     "novel.html": [
       "comment-summary",
       "comment-reply-assistant"
@@ -464,6 +544,11 @@
   });
   const inputLabels = Object.freeze({
     novelId: '作品ID',
+    characterName: '既読範囲で確認したい人物名',
+    referenceEpisodeIds: '注意語の照合対象となる未読の公開話',
+    purpose: '画像の用途',
+    brief: '権利を確認した架空の画像説明',
+    rightsConfirmed: '説明に含む内容の利用権限を確認しました',
     episodeId: '話ID',
     episodeIds: '対象話ID',
     commentId: 'コメントID',
@@ -521,10 +606,10 @@
       const field = value[key];
       if (['novelId', 'episodeId', 'inquiryId'].includes(key)) {
         if (!id(field)) return null;
-      } else if (key === 'episodeIds') {
+      } else if (key === 'episodeIds' || key === 'referenceEpisodeIds') {
         if (!list(field, id, 12)) return null;
         if (
-          ['writing-assistant', 'prepublish-check', 'reader-dropoff-analysis'].includes(feature) &&
+          ['novel-bible', 'writing-assistant', 'prepublish-check', 'reader-dropoff-analysis'].includes(feature) &&
           field.length !== 1
         ) return null;
       } else if (key === 'commentId') {
@@ -542,7 +627,9 @@
         if (typeof field !== 'string' || !safeKey.test(field)) return null;
       } else if (key === 'reviewedBodyHash') {
         if (typeof field !== 'string' || !/^[a-f0-9]{64}$/u.test(field)) return null;
-      } else if (key === 'privacyReviewed') {
+      } else if (key === 'purpose') {
+        if (!['cover', 'illustration', 'character'].includes(field)) return null;
+      } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
         if (field !== true) return null;
       } else if (key === 'ranges') {
         if (!Array.isArray(field) || !field.length || field.length > 8) return null;
@@ -559,7 +646,7 @@
         result[key] = field.map(({ offset, length }) => ({ offset, length }));
         continue;
       } else {
-        const max = key === 'genre' ? 100 : 160;
+        const max = key === 'brief' ? 1000 : key === 'characterName' ? 80 : key === 'genre' ? 100 : 160;
         if (typeof field !== 'string' || field.length > max) return null;
         if (key !== 'genre' && !field.trim()) return null;
       }
@@ -577,7 +664,7 @@
     let pending = null;
     const clear = () => {
       pending = null;
-      container.replaceChildren();
+      clearResult(container);
     };
     return Object.freeze({
       clear,
@@ -620,6 +707,13 @@
 
 
   const formDescriptions = Object.freeze({
+    'novel-bible': '本人の1話から作品カルテの候補を確認します。',
+    'target-reader-analysis': '作品内の新規・再訪の観測群を比較します。小標本は表示しません。',
+    'who-is-this-character': '記録で確認できる既読話と人物名を指定します。',
+    'spoiler-safe-recap': '確認済みの既読話だけを振り返ります。',
+    'spoiler-safe-glossary': '確認済みの既読話に登場する用語だけを確認します。',
+    'spoiler-comment-detection': '最高既読話を含めて既読境界と公開コメントを選びます。未読の名前・本文は表示しません。',
+    'art-generation': '架空の画像説明と用途を準備します。生成・公開は停止中です。第三者の権利を侵害する内容や個人情報を入力しないでください。',
     'work-analysis': '対象話を選択し、原文に基づく改善の観点を確認します。',
     'character-consistency': '複数の話の人物描写を比較します。',
     'timeline-foreshadowing': '時系列や伏線の引用箇所を比較します。',
@@ -652,6 +746,7 @@
     novelId: 'novels',
     episodeId: 'episodes',
     episodeIds: 'episodes',
+    referenceEpisodeIds: 'referenceEpisodes',
     commentId: 'comments',
     commentIds: 'comments',
     inquiryId: 'inquiries',
@@ -680,7 +775,7 @@
   // Only consume a current, already authorization-filtered list supplied
   // by the future approved host. No data fetching or auth inference here.
   // In the actual page mount, no catalog is supplied and controls are locked.
-  function buildSelectionForm(section, feature, catalog = {}, locked = true) {
+  function buildSelectionForm(section, feature, catalog = {}, locked = true, confirmInput = null) {
     if (!Object.hasOwn(inputSpecs, feature)) return null;
     if (!locked && !visibleReviewHost(section)) return null;
     // Locked forms never inspect private catalogs.
@@ -700,9 +795,10 @@
     let review = null;
     let invalidated = false;
     const allowed = new Map();
-    const dependent = new Set(['episodeId', 'episodeIds', 'commentId', 'commentIds']);
+    const dependent = new Set(['episodeId', 'episodeIds', 'commentId', 'commentIds', 'referenceEpisodeIds']);
     const workScoped = keys.includes('novelId');
     const planRestricted = [
+      'target-reader-analysis',
       'analytics-copilot',
       'reader-dropoff-analysis',
       'author-growth-report'
@@ -776,16 +872,18 @@
         label.style.display = 'block';
         label.style.margin = '10px 0';
       }
-      const multi = ['episodeIds', 'commentIds', 'tagIds'].includes(key);
+      const multi = ['episodeIds', 'commentIds', 'tagIds', 'referenceEpisodeIds'].includes(key);
       let control;
-      if (Object.hasOwn(catalogNames, key) || ['days', 'format'].includes(key)) {
+      if (Object.hasOwn(catalogNames, key) || ['days', 'format', 'purpose'].includes(key)) {
         control = doc.createElement('select');
         control.multiple = multi;
         if (multi) {
           control.size = 4;
         }
         let rows = catalog[catalogNames[key]];
-        if (key === 'days') {
+        if (key === 'purpose') {
+          rows = [{ id: 'cover', label: '表紙' }, { id: 'illustration', label: '挿絵' }, { id: 'character', label: '人物イメージ' }];
+        } else if (key === 'days') {
           rows = (feature === 'error-log-summary' ? [1, 7, 30] : [7, 30, 90])
             .map((days) => ({ id: String(days), label: days + '日' }));
         } else if (key === 'format') {
@@ -797,15 +895,15 @@
           ];
         }
         populate(control, key, rows);
-      } else if (key === 'privacyReviewed') {
+      } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
         control = doc.createElement('input');
         control.type = 'checkbox';
         control.checked = false;
-        label.textContent = '個人情報を除いた抜粋であることを確認しました';
+        label.textContent = key === 'rightsConfirmed' ? '説明に含む内容の利用権限を確認しました（権利保証ではありません）' : '個人情報を除いた抜粋であることを確認しました';
       } else {
         control = doc.createElement('textarea');
         control.rows = 2;
-        control.maxLength = 160;
+        control.maxLength = key === 'brief' ? 1000 : key === 'characterName' ? 80 : 160;
         control.placeholder = key === 'query' ? '読みたい作品・確認したい内容' : '例：黄金、静かな幻想';
       }
       control.disabled = blocked || (key === 'privacyReviewed' && !review);
@@ -822,6 +920,10 @@
       const work = inputs.get('novelId')?.value || '';
       if (work === selectedWork) return;
       selectedWork = work;
+      for (const key of ['characterName', 'brief', 'rightsConfirmed']) {
+        const field = inputs.get(key);
+        if (field) { if (field.type === 'checkbox') field.checked = false; else field.value = ''; }
+      }
       for (const key of dependent) {
         const control = inputs.get(key);
         if (control) populate(control, key, catalog[catalogNames[key]]);
@@ -858,7 +960,7 @@
           selection[key] = Array.from(control.selectedOptions, (row) => row.value);
         } else if (key === 'days') {
           selection[key] = Number(control.value);
-        } else if (key === 'privacyReviewed') {
+        } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
           selection[key] = control.checked;
         } else {
           selection[key] = control.value;
@@ -884,16 +986,34 @@
     validate.disabled = blocked;
     validate.textContent = '入力内容を確認';
     styleControl(validate);
-    validate.addEventListener?.('click', () => {
-      status.textContent = read()
+    let confirmationRevision = 0;
+    validate.addEventListener?.('click', async () => {
+      const selection = read();
+      status.textContent = selection
         ? '入力形式を確認しました。AIは実行していません。'
         : '対象や入力内容を確認してください。';
+      if (!selection || typeof confirmInput !== 'function') return;
+      const revision = ++confirmationRevision;
+      validate.disabled = true;
+      try {
+        await confirmInput(selection);
+        if (!invalidated && confirmationRevision === revision) status.textContent = '正式な認可経路と入力対象を確認しました。AIは実行していません。';
+      } catch {
+        if (!invalidated && confirmationRevision === revision) {
+          invalidate();
+          status.textContent = '入力接続は利用できません。対象・認証・サーバー設定を確認してください。';
+        }
+      } finally { if (!invalidated && confirmationRevision === revision) validate.disabled = false; }
     });
     section.appendChild(validate);
     section.addEventListener?.('input', () => {
+      confirmationRevision++;
+      if (!blocked && !invalidated) validate.disabled = false;
       status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。';
     });
     section.addEventListener?.('change', () => {
+      confirmationRevision++;
+      if (!blocked && !invalidated) validate.disabled = false;
       status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。';
     });
 
@@ -906,6 +1026,7 @@
     styleControl(execute);
     section.appendChild(execute);
     function invalidate() {
+      confirmationRevision++;
       invalidated = true;
       catalog = {};
       review = null;
@@ -1103,13 +1224,959 @@
   }
 
   const mounted = new WeakMap();
+  const stagingHosts = new WeakMap();
+  const stagingFeatures = Object.freeze({
+    'search.html': ['natural-search-ai', 'discovery-assistant'],
+    'admin-reports.html': ['report-triage'],
+    'admin-trust-safety.html': ['abuse-analysis'],
+    'admin-inquiries.html': ['official-faq-assistant'],
+    'admin-analytics.html': ['error-log-summary', 'kpi-anomaly']
+  });
+
+  const stagingAuthorPages = new Set([
+    'story-notes.html', 'episode-edit.html', 'novel-edit.html',
+    'analytics.html', 'novel.html'
+  ]);
+  const stagingReaderPages = new Set(['episode.html']);
+  const connectedInputFeatures = new Set(['novel-bible', 'target-reader-analysis', 'who-is-this-character',
+    'spoiler-safe-recap', 'spoiler-safe-glossary', 'spoiler-comment-detection', 'art-generation']);
+
+  function formalInputConfirmation(root, client, host, feature) {
+    return async selection => {
+      await verifyStagingInputActor(root, client, host, null);
+      const current = await client.auth.getSession();
+      if (current?.error || !host.matchesSession(current?.data?.session)) throw new Error('unavailable');
+      const controller = new root.ownerDocument.defaultView.AbortController();
+      const timer = root.ownerDocument.defaultView.setTimeout(() => controller.abort(), 8000);
+      const abort = () => controller.abort();
+      host.cleanups.push(abort);
+      try {
+        const response = await root.ownerDocument.defaultView.fetch('/api/ai-input-preview', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+          headers: { 'Content-Type': 'application/json', 'X-Novelight-Input-Preview': '1',
+            Authorization: 'Bearer ' + current.data.session.access_token },
+          body: JSON.stringify({ featureKey: feature, selection })
+        });
+        if (!response.ok) throw new Error('unavailable');
+        const value = await response.json();
+        await verifyStagingInputActor(root, client, host, null);
+        if (!host.current() || value.featureKey !== feature || value.aiEnabled !== false ||
+            !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
+            JSON.stringify(value.selection) !== JSON.stringify(selection)) throw new Error('unavailable');
+      } finally {
+        root.ownerDocument.defaultView.clearTimeout(timer);
+        const index = host.cleanups.indexOf(abort);
+        if (index >= 0) host.cleanups.splice(index, 1);
+      }
+    };
+  }
+
+  // This is only the existing Staging page's input-confirmation surface.
+  // The browser bootstrap already validates the preview configuration.
+  // Do not add a data route, send a selection, accept a candidate, or
+  // enable AI. The existing server APIs remain the authorization boundary.
+  function stagingInputHost(document, client, page) {
+    const location = document?.defaultView?.location;
+    if ((!Object.hasOwn(stagingFeatures, page) && !stagingAuthorPages.has(page) && !stagingReaderPages.has(page)) ||
+        location?.protocol !== 'https:' ||
+        !location.hostname.endsWith('.vercel.app') ||
+        location.hostname === 'novelrise.vercel.app' ||
+        location.pathname.split('/').pop() !== page ||
+        client?.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co') {
+      return null;
+    }
+    return document.querySelector('[data-novelight-ai-review-host]');
+  }
+
+  // Called before each existing authorized GET. Old responses cannot
+  // restore an input panel after a newer request, navigation or auth change.
+  function stagingSessionScope(session) {
+    if (typeof session?.user?.id !== 'string' || !session.user.id ||
+        session.user.is_anonymous === true ||
+        typeof session.access_token !== 'string' || !session.access_token) return null;
+    return { actorId: session.user.id, accessToken: session.access_token };
+  }
+
+  function sameStagingSession(left, right) {
+    return Boolean(left && right && left.actorId === right.actorId &&
+      left.accessToken === right.accessToken);
+  }
+
+  function beginStagingReadOnlyPage({ document, client, page }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root) return null;
+    stagingHosts.get(root)?.dispose();
+    root.hidden = true;
+    root.replaceChildren();
+    const ticket = Object.freeze({});
+    const doc = root.ownerDocument;
+    const win = doc.defaultView;
+    let disposed = false;
+    let subscription;
+    let authScope = null;
+    const forms = [];
+    const cleanups = [];
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      authScope = null;
+      for (const cleanup of [...cleanups]) cleanup();
+      for (const form of forms) form.invalidate();
+      root.replaceChildren();
+      root.hidden = true;
+      win.removeEventListener('pagehide', dispose);
+      win.removeEventListener('pageshow', onPageShow);
+      win.removeEventListener('popstate', dispose);
+      doc.removeEventListener('visibilitychange', dispose);
+      subscription?.unsubscribe?.();
+      if (stagingHosts.get(root)?.ticket === ticket) stagingHosts.delete(root);
+    };
+    // The initial pageshow can precede the authorized GET response.
+    // Only history restoration must revoke the current input ticket.
+    const onPageShow = (event) => {
+      if (event.persisted !== false) dispose();
+    };
+    const current = () => !disposed && stagingHosts.get(root)?.ticket === ticket;
+    // Auth recovery may emit SIGNED_IN before INITIAL_SESSION / the first GET.
+    // Accept only one exact user + access-token scope, never an event name alone.
+    const acceptSession = (session) => {
+      const scope = stagingSessionScope(session);
+      if (!current() || !scope || (authScope && !sameStagingSession(authScope, scope))) {
+        dispose();
+        return false;
+      }
+      authScope = scope;
+      return true;
+    };
+    const matchesSession = (session) => sameStagingSession(authScope, stagingSessionScope(session));
+    stagingHosts.set(root, { ticket, current, dispose, forms, cleanups, acceptSession, matchesSession });
+    try {
+      win.addEventListener('pagehide', dispose);
+      win.addEventListener('pageshow', onPageShow);
+      win.addEventListener('popstate', dispose);
+      doc.addEventListener('visibilitychange', dispose);
+      const registration = client.auth.onAuthStateChange((event, session) => {
+        if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') acceptSession(session);
+        else dispose();
+      });
+      subscription = registration?.data?.subscription;
+      if (typeof subscription?.unsubscribe !== 'function' || !current()) {
+        subscription?.unsubscribe?.();
+        dispose();
+        return null;
+      }
+      return ticket;
+    } catch {
+      dispose();
+      return null;
+    }
+  }
+
+  function clearStagingReadOnlyPage({ document, client, page }) {
+    const root = stagingInputHost(document, client, page);
+    if (root) stagingHosts.get(root)?.dispose();
+  }
+
+  // Read the existing Preview environment facts before any additional
+  // authentication or target reads. Browser URL alone does not prove the
+  // server-side admin API uses Staging.
+  async function verifyStagingInputServer(root) {
+    const win = root.ownerDocument.defaultView;
+    const response = await win.fetch('/api/staging-environment-facts', {
+      cache: 'no-store', credentials: 'same-origin'
+    });
+    if (!response.ok) throw new Error('unavailable');
+    const facts = await response.json();
+    if (facts.vercelEnv !== 'preview' ||
+        facts.supabase?.url !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co') {
+      throw new Error('unavailable');
+    }
+    const host = stagingHosts.get(root);
+    if (host) host.textExecutionEnabled = facts.aiTextExecutionEnabled === true;
+  }
+
+  // Explicit consent, prepare, then a single user-triggered POST. Uses the
+  // existing form/ticket/renderer and lifecycle erasure, never trial fixtures.
+  function mountTextExecution(root, client, host, section, feature, form) {
+    if (host.textExecutionEnabled !== true || feature === 'art-generation') return null;
+    const doc = root.ownerDocument;
+    const resultRoot = doc.createElement('div');
+    const consentLabel = doc.createElement('label');
+    const consent = doc.createElement('input');
+    consent.type = 'checkbox';
+    consentLabel.append(consent, '選択した入力をOpenAIへ送信することに同意します。標準の監視保持があり、保存OFFは保持ゼロを意味しません。');
+    const prepare = doc.createElement('button');
+    prepare.type = 'button'; prepare.textContent = 'AI送信対象を確認する';
+    const execute = doc.createElement('button');
+    execute.type = 'button'; execute.textContent = '確認した入力でAIを1回実行する'; execute.disabled = true;
+    const status = doc.createElement('p'); status.setAttribute('aria-live', 'polite');
+    section.append(consentLabel, prepare, execute, status, resultRoot);
+    let revision = 0, pending = null, attempted = false, busy = false;
+    const abort = new doc.defaultView.AbortController();
+    const clear = () => { revision++; pending = null; execute.disabled = true; status.textContent = ''; };
+    const flow = createOfflineScreenFlow({formRoot: section, resultRoot, form, feature,
+      isCurrent: host.current, subscribeScopeChange: dispose => {
+        const stop = () => { clear(); abort.abort(); dispose(); };
+        host.cleanups.push(stop);
+        return () => { const i = host.cleanups.indexOf(stop); if (i >= 0) host.cleanups.splice(i, 1); };
+      }});
+    if (!flow) return null;
+    section.addEventListener('input', clear); section.addEventListener('change', clear);
+    const send = async (body) => {
+      const token = await verifyStagingInputActor(root, client, host, null);
+      const timer = doc.defaultView.setTimeout(() => abort.abort(), 160000);
+      try {
+        const r = await doc.defaultView.fetch('/api/ai-text-review', {method: 'POST', cache: 'no-store',
+          credentials: 'same-origin', signal: abort.signal,
+          headers: {'Content-Type': 'application/json', 'X-Novelight-Text-Review': '1', Authorization: 'Bearer ' + token},
+          body: JSON.stringify(body)});
+        if (!r.ok) throw new Error('unavailable');
+        const value = await r.json();
+        await verifyStagingInputActor(root, client, host, null);
+        return value;
+      } finally { doc.defaultView.clearTimeout(timer); }
+    };
+    prepare.addEventListener('click', async () => {
+      if (busy || attempted || !consent.checked || !host.current()) return;
+      clear(); const current = revision; const ticket = flow.begin();
+      if (!ticket) return;
+      busy = true; prepare.disabled = true;
+      try {
+        const value = await send({action: 'prepare', ...ticket.request, consent: true});
+        if (current !== revision || !host.current() || !consent.checked) return;
+        if (value.featureKey !== feature || !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
+            !/^[a-f0-9-]{36}$/.test(value.operationId || '') || value.model !== 'gpt-5.6-luna' ||
+            value.capJPY !== 250 || !(Date.parse(value.expiresAt) > Date.now())) throw new Error('unavailable');
+        if (value.executionEnabled !== true) { status.textContent = '入力対象を確認しました。AI実行は停止しています。'; return; }
+        pending = {ticket, value}; execute.disabled = false;
+        status.textContent = '最大250円を内部予約します。円建て請求確定額の保証ではありません。';
+      } catch { if (current === revision) status.textContent = '送信対象を確認できませんでした。'; }
+      finally { busy = false; prepare.disabled = attempted; }
+    });
+    execute.addEventListener('click', async () => {
+      if (!pending || busy || attempted || !consent.checked || !host.current()) return;
+      const selected = pending; const current = revision;
+      pending = null; busy = true; attempted = true; prepare.disabled = true; execute.disabled = true;
+      try {
+        const value = await send({action: 'execute', ...selected.ticket.request, consent: true,
+          operationId: selected.value.operationId, sourceHash: selected.value.sourceHash});
+        if (current !== revision || !host.current()) return;
+        if (value.operationId !== selected.value.operationId || value.sourceHash !== selected.value.sourceHash ||
+            !flow.present(selected.ticket.ticket, {featureKey: value.featureKey, result: value.result})) throw new Error('unavailable');
+        status.textContent = 'AIの候補です。内容を確認してから利用してください。';
+      } catch { if (current === revision) { flow.clear(); status.textContent = '結果を確認できませんでした。自動再送は行いません。'; } }
+      finally { busy = false; }
+    });
+    return flow;
+  }
+
+  async function verifyStagingInputActor(root, client, host, actor) {
+    if (!host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
+    const before = await client.auth.getSession();
+    const session = before?.data?.session;
+    if (before?.error || !host.matchesSession(session) ||
+        (actor && session.user?.id !== actor)) throw new Error('unavailable');
+    const verified = await client.auth.getUser(session.access_token);
+    const user = verified?.data?.user;
+    if (verified?.error || !user?.id || user.is_anonymous === true ||
+        user.id !== session.user?.id || (actor && user.id !== actor)) {
+      throw new Error('unavailable');
+    }
+    if (actor) {
+      const response = await root.ownerDocument.defaultView.fetch('/api/admin-access', {
+        headers: { Authorization: 'Bearer ' + session.access_token, Accept: 'application/json' },
+        cache: 'no-store', credentials: 'same-origin'
+      });
+      if (!response.ok || (await response.json()).admin !== true) {
+        throw new Error('unavailable');
+      }
+    }
+    const after = await client.auth.getSession();
+    if (after?.error || !host.matchesSession(after?.data?.session) ||
+        !host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
+    return session.access_token;
+  }
+
+  // Existing report and inquiry lists supply only their already authorized
+  // identifiers. Do not collect email, subject, body or unrelated rows here.
+  function stagingTargets(rows, key, feature) {
+    const seen = new Set();
+    const targets = [];
+    for (const row of Array.isArray(rows) ? rows.slice(0, 200) : []) {
+      const targetId = String(row?.[key] ?? '');
+      if (!id(targetId) || seen.has(targetId)) continue;
+      if (!['new', 'reviewing'].includes(row.status)) continue;
+      if (feature === 'inquiry-assistant' &&
+          !['課金・解約', '投稿・作品', '不具合・技術的な問題', 'その他'].includes(row.category)) continue;
+      const novelId = String(row?.novel_id_snapshot ?? '');
+      if (feature !== 'inquiry-assistant' && !id(novelId)) continue;
+      seen.add(targetId);
+      targets.push({ id: targetId, novelId });
+    }
+    return targets;
+  }
+
+  async function readStagingGeneralNovel(client, novelId) {
+    // Same authenticated RLS read used on novel.html, restricted to a
+    // previously returned report target and general published metadata.
+    const response = await client.from('novels').select('id,title,status,content_rating')
+      .eq('id', novelId).eq('status', 'published').eq('content_rating', 'general').maybeSingle();
+    const row = response?.data;
+    if (response?.error || String(row?.id) !== novelId ||
+        row.status !== 'published' || row.content_rating !== 'general') throw new Error('unavailable');
+    return row;
+  }
+
+  // One visible, explicitly reviewed excerpt; no automatic redaction or
+  // submission. Server canonical-body/hash checks still apply in a future
+  // separately approved handoff. All content is discarded on scope changes.
+  function mountStagingTargetReview({ root, client, host, actor, feature, targets }) {
+    const doc = root.ownerDocument;
+    const section = doc.createElement('section');
+    const heading = doc.createElement('h3');
+    heading.textContent = inputSpecs[feature][0];
+    section.appendChild(heading);
+    root.appendChild(section);
+    const select = doc.createElement('select');
+    styleControl(select);
+    option(doc, select, '', '確認対象を選択してください');
+    for (const target of targets) option(doc, select, target.id, '確認対象 #' + target.id);
+    const load = doc.createElement('button');
+    load.type = 'button';
+    load.textContent = '選択した対象の読み取り確認';
+    styleControl(load);
+    load.disabled = targets.length === 0;
+    const status = doc.createElement('p');
+    status.setAttribute('role', 'status');
+    status.textContent = targets.length ? '対象の認可と公開条件を確認します。' : '取得済みの対象一覧に確認可能な候補がありません。';
+    const content = doc.createElement('div');
+    section.append(select, load, status, content);
+    let generation = 0;
+    let currentForm = null;
+    let currentTextFlow = null;
+    let source = null;
+    let sourceBody = '';
+    const reset = () => {
+      generation += 1;
+      currentTextFlow?.dispose();
+      currentTextFlow = null;
+      currentForm?.invalidate();
+      currentForm = null;
+      if (source) source.value = '';
+      source = null;
+      sourceBody = '';
+      content.replaceChildren();
+    };
+    host.cleanups.push(reset);
+    select.addEventListener('change', reset);
+    const active = (revision) => generation === revision &&
+      host.current() && visibleReviewHost(section);
+    const check = async (revision) => {
+      if (!active(revision)) throw new Error('unavailable');
+      const token = await verifyStagingInputActor(root, client, host, actor);
+      if (!active(revision)) throw new Error('unavailable');
+      return token;
+    };
+    const showForm = (catalog) => {
+      const formRoot = doc.createElement('div');
+      content.appendChild(formRoot);
+      currentForm = buildSelectionForm(formRoot, feature, catalog, false);
+      if (!currentForm) throw new Error('unavailable');
+      currentTextFlow = mountTextExecution(root, client, host, formRoot, feature, currentForm);
+    };
+    function reviewExcerpt(targetId, body, revision) {
+      if (typeof body !== 'string' || !body.trim() || body.length > 200000 ||
+          !active(revision)) throw new Error('unavailable');
+      content.replaceChildren();
+      const instructions = doc.createElement('p');
+      instructions.textContent = '確認する範囲（最大1900文字）を選択してください。個人情報・機密情報を含む範囲は選択しないでください。';
+      const field = doc.createElement('textarea');
+      field.readOnly = true;
+      field.rows = 8;
+      field.value = body;
+      // Textareas normalize CRLF. Do not attest offsets against a changed body.
+      if (field.value !== body) throw new Error('unavailable');
+      styleControl(field);
+      source = field;
+      sourceBody = body;
+      body = '';
+      const confirm = doc.createElement('button');
+      confirm.type = 'button';
+      confirm.textContent = '選択範囲を確認する（送信なし）';
+      styleControl(confirm);
+      content.append(instructions, field, confirm);
+      confirm.addEventListener('click', async () => {
+        if (!active(revision) || source !== field || confirm.disabled) return;
+        confirm.disabled = true;
+        try {
+          const offset = field.selectionStart;
+          const length = field.selectionEnd - offset;
+          const excerpt = sourceBody.slice(offset, offset + length);
+          if (!Number.isSafeInteger(offset) || offset < 0 || length < 1 ||
+              length > 1900 || !excerpt.trim() ||
+              /@|https?:\/\/|[0-9０-９]{5,}/iu.test(excerpt) ||
+              /(?:[0-9０-９][\s().\-－ー]*){7}/u.test(excerpt)) {
+            status.textContent = '確認範囲を選び直してください。';
+            confirm.disabled = false;
+            return;
+          }
+          const win = doc.defaultView;
+          const digest = await win.crypto.subtle.digest('SHA-256', new win.TextEncoder().encode(JSON.stringify(sourceBody)));
+          const reviewedBodyHash = Array.from(new Uint8Array(digest), (value) =>
+            value.toString(16).padStart(2, '0')).join('');
+          await check(revision);
+          const catalogName = feature === 'comment-moderation' ? 'comments' :
+            feature === 'policy-risk-review' ? 'episodes' : 'inquiries';
+          field.value = '';
+          source = null;
+          sourceBody = '';
+          content.replaceChildren();
+          showForm({
+            [catalogName]: [{ id: targetId, label: '確認対象 #' + targetId }],
+            reviewedExcerpt: { targetId, reviewedBodyHash, ranges: [{ offset, length }] }
+          });
+          status.textContent = '確認済み範囲を入力欄に反映しました。AI実行は停止中です。';
+        } catch {
+          if (active(revision)) {
+            reset();
+            status.textContent = '認証または原文照合に失敗しました。対象を読み直してください。';
+          }
+        }
+      });
+    }
+    load.addEventListener('click', async () => {
+      reset();
+      const revision = generation;
+      const target = targets.find((row) => row.id === select.value);
+      if (!target || !active(revision)) return;
+      load.disabled = true;
+      status.textContent = '読み取り条件を確認中…';
+      try {
+        const token = await check(revision);
+        if (feature === 'inquiry-assistant') {
+          // Existing admin detail GET independently rechecks its allowlist.
+          const response = await doc.defaultView.fetch('/api/admin-inquiries?id=' + encodeURIComponent(target.id), {
+            headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+            cache: 'no-store', credentials: 'same-origin'
+          });
+          if (!response.ok) throw new Error('unavailable');
+          const row = (await response.json()).inquiry;
+          if (String(row?.id) !== target.id || !['new', 'reviewing'].includes(row.status) ||
+              !['課金・解約', '投稿・作品', '不具合・技術的な問題', 'その他'].includes(row.category)) {
+            throw new Error('unavailable');
+          }
+          await check(revision);
+          reviewExcerpt(target.id, row.message, revision);
+        } else {
+          const novel = await readStagingGeneralNovel(client, target.novelId);
+          if (feature === 'classification-anomaly') {
+            await check(revision);
+            showForm({ novels: [{ id: target.novelId, label: String(novel.title || '確認対象作品') }] });
+          } else if (feature === 'policy-risk-review') {
+            const response = await client.from('episodes')
+              .select('id,novel_id,content,status,scheduled_publish_at')
+              .eq('id', target.id).eq('novel_id', target.novelId).eq('status', 'published').maybeSingle();
+            const row = response?.data;
+            if (response?.error || String(row?.id) !== target.id ||
+                String(row.novel_id) !== target.novelId || row.status !== 'published' ||
+                (row.scheduled_publish_at !== null && !(Date.parse(row.scheduled_publish_at) <= Date.now()))) {
+              throw new Error('unavailable');
+            }
+            await readStagingGeneralNovel(client, target.novelId);
+            await check(revision);
+            reviewExcerpt(target.id, row.content, revision);
+          } else {
+            // Existing reader-visible comment feed. Only public, non-spoiler
+            // candidates from the report's published general novel are used.
+            const response = await client.rpc('novelight_comment_feed', {
+              p_novel_id: target.novelId, p_limit: 50
+            });
+            if (response?.error || !Array.isArray(response?.data) || response.data.length > 50) {
+              throw new Error('unavailable');
+            }
+            const comments = response.data.filter((row) => typeof row?.id === 'string' &&
+              uuid.test(row.id) && row.is_hidden === false && row.is_spoiler === false &&
+              typeof row.body === 'string');
+            await readStagingGeneralNovel(client, target.novelId);
+            await check(revision);
+            const picker = doc.createElement('select');
+            styleControl(picker);
+            option(doc, picker, '', '公開コメント候補を選択');
+            const ids = new Set();
+            for (const row of comments) {
+              if (ids.has(row.id)) throw new Error('unavailable');
+              ids.add(row.id);
+              option(doc, picker, row.id, '公開コメント候補 ' + ids.size);
+            }
+            content.appendChild(picker);
+            // Keep only the visible selection metadata. Re-read the selected
+            // comment using the same bounded feed when explicitly selected.
+            picker.addEventListener('change', async () => {
+              const commentId = picker.value;
+              if (!ids.has(commentId) || !active(revision)) return;
+              picker.disabled = true;
+              try {
+                await check(revision);
+                await readStagingGeneralNovel(client, target.novelId);
+                const fresh = await client.rpc('novelight_comment_feed', {
+                  p_novel_id: target.novelId, p_limit: 50
+                });
+                const matches = Array.isArray(fresh?.data) && fresh.data.length <= 50
+                  ? fresh.data.filter((row) => row.id === commentId && row.is_hidden === false &&
+                      row.is_spoiler === false && typeof row.body === 'string') : [];
+                if (fresh?.error || matches.length !== 1) throw new Error('unavailable');
+                await readStagingGeneralNovel(client, target.novelId);
+                await check(revision);
+                reviewExcerpt(commentId, matches[0].body, revision);
+              } catch {
+                if (active(revision)) {
+                  status.textContent = '対象コメントを確認できませんでした。';
+                  picker.disabled = false;
+                }
+              }
+            });
+          }
+        }
+        if (active(revision)) status.textContent = '対象の読み取り確認が完了しました。AIは実行していません。';
+      } catch {
+        if (active(revision)) {
+          reset();
+          status.textContent = '対象の認可・公開条件・読み取り状態を確認できませんでした。';
+        }
+      } finally {
+        if (host.current()) load.disabled = targets.length === 0;
+      }
+    });
+  }
+
+  async function mountStagingReadOnlyPage({ document, client, page, publicChoices, stagingReadOnly }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root) return false;
+    const reader = page === 'search.html';
+    let ticket = stagingReadOnly?.ticket;
+    if (reader) ticket = beginStagingReadOnlyPage({ document, client, page });
+    const host = stagingHosts.get(root);
+    if (!ticket || host?.ticket !== ticket || !host.current()) return false;
+    const actor = reader ? null : stagingReadOnly?.actorId;
+    if (!reader && (typeof actor !== 'string' || !actor)) {
+      host.dispose();
+      return false;
+    }
+    // Re-check outside the synchronous auth callback. Bind the successful GET's
+    // exact session, including its token, before exposing even the input opener.
+    try {
+      const current = await client.auth.getSession();
+      if (!host.current()) return false;
+      const session = current?.data?.session;
+      if (current?.error || !host.acceptSession(session) ||
+          (!reader && !sameStagingSession(stagingSessionScope(session), stagingReadOnly))) {
+        host.dispose();
+        return false;
+      }
+    } catch {
+      host.dispose();
+      return false;
+    }
+    const doc = root.ownerDocument;
+    const heading = doc.createElement('h2');
+    heading.textContent = 'Staging限定・AI入力確認（実行停止中）';
+    const notice = doc.createElement('p');
+    notice.textContent = '既存認証の範囲で入力形式だけを確認します。AI実行・回答取得・送信はできません。';
+    const open = doc.createElement('button');
+    open.type = 'button';
+    open.textContent = '認証を確認して入力欄を開く';
+    styleControl(open);
+    root.replaceChildren(heading, notice, open);
+    root.hidden = false;
+    open.addEventListener('click', async () => {
+      if (!host.current() || !visibleReviewHost(root) || open.disabled) return;
+      open.disabled = true;
+      try {
+        await verifyStagingInputServer(root);
+        await verifyStagingInputActor(root, client, host, actor);
+        const choices = reader ? {
+          genres: publicChoices?.genres,
+          tags: publicChoices?.tags
+        } : {};
+        open.remove();
+        for (const feature of stagingFeatures[page]) {
+          const section = doc.createElement('section');
+          const title = doc.createElement('h3');
+          title.textContent = inputSpecs[feature][0];
+          section.appendChild(title);
+          root.appendChild(section);
+          const form = buildSelectionForm(section, feature, choices, false);
+          if (!form) throw new Error('unavailable');
+          host.forms.push(form);
+          mountTextExecution(root, client, host, section, feature, form);
+        }
+        if (page === 'admin-reports.html') {
+          for (const [feature, key] of [
+            ['classification-anomaly', 'novel_id_snapshot'],
+            ['policy-risk-review', 'episode_id_snapshot'],
+            ['comment-moderation', 'novel_id_snapshot']
+          ]) {
+            mountStagingTargetReview({ root, client, host, actor, feature,
+              targets: stagingTargets(stagingReadOnly?.targets, key, feature) });
+          }
+        }
+        if (page === 'admin-inquiries.html') {
+          mountStagingTargetReview({ root, client, host, actor, feature: 'inquiry-assistant',
+            targets: stagingTargets(stagingReadOnly?.targets, 'id', 'inquiry-assistant') });
+        }
+      } catch {
+        host.dispose();
+      }
+    });
+    return true;
+  }
 
   // All production placements are permanently hidden while Gate A is frozen.
   // The existing page code invokes this only from its current access/load
   // path. There is no URL switch, environment switch, or browser-side enable.
   // No private value is read from the page, collected, transmitted or stored.
+
+  // Owner choices are metadata only, under the current authenticated RLS
+  // client. Never accept a browser catalog, a collaborator or a service key.
+  async function readStagingAuthorChoices({ root, client, host, page, scope }) {
+    const actorId = scope.actorId;
+    const check = async () => {
+      await verifyStagingInputActor(root, client, host, null);
+    };
+    const catalog = {};
+    await check();
+    if (page === 'analytics.html') {
+      const result = await client.from('profiles').select('plan')
+        .eq('id', actorId).single();
+      await check();
+      if (result?.error || !result?.data) throw new Error('unavailable');
+      catalog.plan = String(result.data.plan || '').toLowerCase();
+      if (!['standard', 'premium'].includes(catalog.plan)) return catalog;
+    }
+    let query = client.from('novels').select('id,user_id,title').eq('user_id', actorId);
+    if (page !== 'analytics.html') query = query.eq('id', scope.novelId);
+    const works = await query.order('id', { ascending: true }).limit(200);
+    await check();
+    if (works?.error || !Array.isArray(works?.data) || works.data.length > 200 ||
+        (page !== 'analytics.html' && works.data.length !== 1)) {
+      throw new Error('unavailable');
+    }
+    const workIds = new Set();
+    catalog.novels = works.data.map((row) => {
+      const novelId = String(row?.id ?? '');
+      if (!id(novelId) || row.user_id !== actorId || workIds.has(novelId) ||
+          (page !== 'analytics.html' && novelId !== scope.novelId)) {
+        throw new Error('unavailable');
+      }
+      workIds.add(novelId);
+      return { id: novelId, label: String(row.title || '作品 #' + novelId) };
+    });
+    if (['story-notes.html', 'episode-edit.html', 'analytics.html'].includes(page)) {
+      catalog.episodes = [];
+      if (workIds.size) {
+        let episodes = client.from('episodes').select('id,novel_id,user_id,title,episode_number')
+          .eq('user_id', actorId).in('novel_id', [...workIds]);
+        if (page === 'episode-edit.html') episodes = episodes.eq('id', scope.episodeId);
+        const result = await episodes.order('id', { ascending: true }).limit(2000);
+        await check();
+        if (result?.error || !Array.isArray(result?.data) || result.data.length > 2000 ||
+            (page === 'episode-edit.html' && result.data.length !== 1)) {
+          throw new Error('unavailable');
+        }
+        const seen = new Set();
+        catalog.episodes = result.data.map((row) => {
+          const episodeId = String(row?.id ?? '');
+          const novelId = String(row?.novel_id ?? '');
+          if (!id(episodeId) || row.user_id !== actorId || !workIds.has(novelId) ||
+              seen.has(episodeId) ||
+              (page === 'episode-edit.html' && episodeId !== scope.episodeId)) {
+            throw new Error('unavailable');
+          }
+          seen.add(episodeId);
+          return { id: episodeId, novelId,
+            label: String(row.title || '第' + row.episode_number + '話') };
+        });
+      }
+    }
+    if (page === 'novel-edit.html') {
+      // Reuse the official composer's eligibility/geometry checks.
+      const composer = root.ownerDocument.defaultView.NovelightThumbnailComposer;
+      const library = typeof composer?.loadLibrary === 'function'
+        ? await composer.loadLibrary(client) : null;
+      await check();
+      catalog.templates = library?.ready === true && Array.isArray(library.templates)
+        ? library.templates.filter((row) => typeof row?.template_key === 'string' &&
+            safeKey.test(row.template_key) && row.availability_status === 'active')
+          .map((row) => ({ id: row.template_key, label: row.template_key })) : [];
+    }
+    if (page === 'novel.html') {
+      // The existing owner-visible feed supplies its own moderation eligibility.
+      // Retain IDs only, never display or retain comment bodies or user details.
+      const result = await client.rpc('novelight_comment_feed', {
+        p_novel_id: scope.novelId, p_limit: 50
+      });
+      await check();
+      if (result?.error || !Array.isArray(result?.data) || result.data.length > 50) {
+        throw new Error('unavailable');
+      }
+      const seen = new Set();
+      catalog.comments = result.data.filter((row) =>
+        typeof row?.id === 'string' && uuid.test(row.id) &&
+        row.can_moderate === true && row.is_hidden === false && row.is_spoiler === false &&
+        typeof row.body === 'string' && row.body.trim() && row.body.length <= 4000
+      ).map((row) => {
+        if (seen.has(row.id)) throw new Error('unavailable');
+        seen.add(row.id);
+        return { id: row.id, novelId: scope.novelId, label: '公開コメント候補 ' + seen.size };
+      });
+    }
+    await check();
+    return catalog;
+  }
+
+  async function mountPrepublishTrial(root, client, host) {
+    // Discovery is read-only and default 404. Never auto-start a paid request.
+    let scope;
+    const headers = async () => {
+      await verifyStagingInputActor(root, client, host, null);
+      const current = await client.auth.getSession();
+      if (current?.error || !host.matchesSession(current?.data?.session)) throw new Error('unavailable');
+      return { 'X-Novelight-Prepublish-Trial': '1', Authorization: 'Bearer ' + current.data.session.access_token };
+    };
+    try {
+      const response = await root.ownerDocument.defaultView.fetch('/api/ai-prepublish-trial', {
+        method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: await headers(),
+        signal: root.ownerDocument.defaultView.AbortSignal.timeout(15000)
+      });
+      if (!response.ok) return;
+      scope = await response.json();
+      if (!host.current() || scope.featureKey !== 'prepublish-check' || scope.fixtureOnly !== true || scope.capJPY !== 250 || !/^[a-f0-9]{64}$/.test(scope.sourceHash || '')) return;
+    } catch { return; }
+    const doc = root.ownerDocument;
+    const section = doc.createElement('section');
+    section.setAttribute('data-novelight-prepublish-trial', '');
+    const notice = doc.createElement('p');
+    notice.textContent = '運営限定・架空入力の1回試験。作品本文は送信しません。上限250円。保存OFFでも標準監視保持は残ります。';
+    const fixture = doc.createElement('pre');
+    fixture.textContent = scope.fixtureText;
+    const button = doc.createElement('button');
+    button.type = 'button'; button.textContent = '架空入力で公開前チェックを1回実行';
+    styleControl(button);
+    const result = doc.createElement('div');
+    result.setAttribute('data-novelight-trial-result', '');
+    let consumed = false;
+    let controller = null;
+    const selected = () => {
+      const form = root.querySelector('[data-novelight-ai-form="prepublish-check"]');
+      const work = form?.querySelector('[data-ai-field="novelId"]');
+      const episodes = form?.querySelector('[data-ai-field="episodeIds"]');
+      return work?.value === scope.selection.novelId && Array.from(episodes?.selectedOptions || []).map(o => o.value).join(',') === scope.selection.episodeIds.join(',');
+    };
+    const changed = () => { clearResult(result); controller?.abort(); button.disabled = consumed || !selected() || !host.current(); };
+    root.addEventListener('change', changed);
+    root.addEventListener('input', changed);
+    host.cleanups.push(() => { controller?.abort(); clearResult(result); fixture.textContent = ''; button.disabled = true; root.removeEventListener('change', changed); root.removeEventListener('input', changed); scope = null; });
+    button.addEventListener('click', async () => {
+      if (consumed || !host.current() || !selected()) return;
+      consumed = true; button.disabled = true;
+      controller = new root.ownerDocument.defaultView.AbortController();
+      const operation = scope.operationId;
+      try {
+        const response = await root.ownerDocument.defaultView.fetch('/api/ai-prepublish-trial', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          // Host75s absolute + known-receipt cleanup10s < Vercel90s < browser95s.
+          signal: root.ownerDocument.defaultView.AbortSignal.any([controller.signal, root.ownerDocument.defaultView.AbortSignal.timeout(95000)]),
+          headers: { ...await headers(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ operationId: operation, selection: scope.selection })
+        });
+        if (!response.ok) throw new Error('unavailable');
+        const envelope = await response.json();
+        await headers();
+        if (!host.current() || controller.signal.aborted || !selected() || envelope.featureKey !== 'prepublish-check' || envelope.trial?.fixtureOnly !== true || envelope.trial.operationId !== operation) throw new Error('unavailable');
+        if (!render(result, envelope)) throw new Error('unavailable');
+      } catch { clearResult(result); }
+    });
+    section.appendChild(notice); section.appendChild(fixture); section.appendChild(button); section.appendChild(result);
+    root.appendChild(section); changed();
+  }
+
+  async function mountStagingAuthorPage({ document, client, page, authorReadOnly }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root || !stagingAuthorPages.has(page)) return false;
+    // The page supplies only the scope of its already successful owner read.
+    // Independently verify that exact session and ownership on the input path.
+    const scope = {
+      actorId: authorReadOnly?.actorId,
+      accessToken: authorReadOnly?.accessToken,
+      novelId: authorReadOnly?.novelId,
+      episodeId: authorReadOnly?.episodeId
+    };
+    const ticket = beginStagingReadOnlyPage({ document, client, page });
+    const host = stagingHosts.get(root);
+    if (!ticket || host?.ticket !== ticket || !host.current()) return false;
+    if (typeof scope.actorId !== 'string' || !scope.actorId ||
+        typeof scope.accessToken !== 'string' || !scope.accessToken ||
+        (page !== 'analytics.html' && !id(scope.novelId)) ||
+        (page === 'episode-edit.html' && !id(scope.episodeId))) {
+      host.dispose();
+      return false;
+    }
+    try {
+      await verifyStagingInputServer(root);
+      const current = await client.auth.getSession();
+      const session = current?.data?.session;
+      if (current?.error || !host.current() ||
+          !sameStagingSession(stagingSessionScope(session), scope) ||
+          !host.acceptSession(session)) {
+        host.dispose();
+        return false;
+      }
+      const verified = await client.auth.getUser(session.access_token);
+      const user = verified?.data?.user;
+      const after = await client.auth.getSession();
+      if (verified?.error || user?.id !== scope.actorId || user.is_anonymous === true ||
+          after?.error || !host.matchesSession(after?.data?.session) || !host.current()) {
+        host.dispose();
+        return false;
+      }
+      const doc = root.ownerDocument;
+      const heading = doc.createElement('h2');
+      heading.textContent = 'Staging限定・作者AI入力確認（実行停止中）';
+      const notice = doc.createElement('p');
+      notice.textContent = '本人の作品・話・対象コメントの選択肢だけを確認します。AI実行・送信はできません。';
+      const open = doc.createElement('button');
+      open.type = 'button';
+      open.textContent = '認証を確認して入力欄を開く';
+      styleControl(open);
+      root.replaceChildren(heading, notice, open);
+      root.hidden = false;
+      open.addEventListener('click', async () => {
+        if (!host.current() || !visibleReviewHost(root) || open.disabled) return;
+        open.disabled = true;
+        try {
+          await verifyStagingInputServer(root);
+          const choices = await readStagingAuthorChoices({ root, client, host, page, scope });
+          if (!host.current() || !visibleReviewHost(root)) throw new Error('unavailable');
+          open.remove();
+          for (const feature of pageFeatures[page]) {
+            const section = doc.createElement('section');
+            const title = doc.createElement('h3');
+            title.textContent = inputSpecs[feature][0];
+            section.appendChild(title);
+            root.appendChild(section);
+            const form = buildSelectionForm(section, feature, choices, false,
+              connectedInputFeatures.has(feature) ? formalInputConfirmation(root, client, host, feature) : null);
+            if (!form) throw new Error('unavailable');
+            host.forms.push(form);
+            mountTextExecution(root, client, host, section, feature, form);
+          }
+          if (page === 'episode-edit.html') await mountPrepublishTrial(root, client, host);
+        } catch {
+          host.dispose();
+        }
+      });
+      // The access token is only retained by the existing in-memory auth scope.
+      scope.accessToken = null;
+      return true;
+    } catch {
+      host.dispose();
+      return false;
+    }
+  }
+
+  async function mountStagingReaderPage({ document, client, page, readerReadOnly }) {
+    const root = stagingInputHost(document, client, page);
+    if (!root || !stagingReaderPages.has(page)) return false;
+    const ticket = beginStagingReadOnlyPage({ document, client, page });
+    const host = stagingHosts.get(root);
+    const scope = { ...readerReadOnly };
+    if (!ticket || host?.ticket !== ticket || !id(scope.novelId) || !id(scope.episodeId)) {
+      host?.dispose(); return false;
+    }
+    try {
+      await verifyStagingInputServer(root);
+      const current = await client.auth.getSession();
+      const session = current?.data?.session;
+      if (current?.error || !sameStagingSession(stagingSessionScope(session), scope) || !host.acceptSession(session)) throw new Error('unavailable');
+      const identity = await client.auth.getUser(session.access_token);
+      if (identity?.error || identity?.data?.user?.id !== scope.actorId || identity.data.user.is_anonymous === true) throw new Error('unavailable');
+      const after = await client.auth.getSession();
+      if (after?.error || !host.matchesSession(after?.data?.session) || !host.current()) throw new Error('unavailable');
+      scope.accessToken = null;
+      const doc = root.ownerDocument;
+      const heading = doc.createElement('h2'); heading.textContent = 'Staging限定・既読範囲の入力確認';
+      const notice = doc.createElement('p'); notice.textContent = '記録で確認できる既読話だけを選択できます。AI実行は停止中です。';
+      const open = doc.createElement('button'); open.type = 'button';
+      open.textContent = '認証を確認して入力欄を開く'; styleControl(open);
+      root.replaceChildren(heading, notice, open); root.hidden = false;
+      open.addEventListener('click', async () => {
+        if (!host.current() || open.disabled || !visibleReviewHost(root)) return;
+        open.disabled = true;
+        const check = () => verifyStagingInputActor(root, client, host, null);
+        try {
+          await check();
+          const work = await client.from('novels').select('id,status,content_rating').eq('id', scope.novelId).maybeSingle();
+          await check();
+          if (work?.error || String(work?.data?.id) !== scope.novelId || work.data.status !== 'published' || work.data.content_rating !== 'general') throw new Error('unavailable');
+          const history = await client.rpc('novelight_reader_history_stats', { p_limit: 100 });
+          await check();
+          if (history?.error || history?.data?.semantics?.history_kind !== 'first_valid_read_per_episode' ||
+              !Array.isArray(history?.data?.history) || history.data.history.length > 100) throw new Error('unavailable');
+          const readIds = new Set(); let highest = 0;
+          for (const row of history.data.history) {
+            if (String(row.novel_id) !== scope.novelId) continue;
+            if (!id(String(row.episode_id)) || !id(String(row.episode_number)) || readIds.has(String(row.episode_id))) throw new Error('unavailable');
+            readIds.add(String(row.episode_id)); highest = Math.max(highest, Number(row.episode_number));
+          }
+          const episodes = await client.from('episodes').select('id,novel_id,status,episode_number,first_published_at,scheduled_publish_at')
+            .eq('novel_id', scope.novelId).eq('status', 'published').order('id', { ascending: true }).limit(200);
+          await check();
+          if (episodes?.error || !Array.isArray(episodes?.data) || episodes.data.length > 200 ||
+              !episodes.data.some(row => String(row.id) === scope.episodeId)) throw new Error('unavailable');
+          const choices = { novels: [{ id: scope.novelId, label: '現在の公開作品' }], episodes: [], referenceEpisodes: [], comments: [] };
+          const seen = new Set(); const now = Date.now();
+          for (const row of episodes.data) {
+            const episodeId = String(row.id);
+            if (!id(episodeId) || !id(String(row.episode_number)) || seen.has(episodeId) || String(row.novel_id) !== scope.novelId || row.status !== 'published') throw new Error('unavailable');
+            seen.add(episodeId);
+            if ([row.first_published_at, row.scheduled_publish_at].some(value => value !== null && !(typeof value === 'string' && Date.parse(value) <= now))) continue;
+            const item = { id: episodeId, novelId: scope.novelId, label: '第' + row.episode_number + '話' };
+            if (readIds.has(episodeId)) choices.episodes.push(item);
+            else if (history.data.summary?.valid_read_episode_count === history.data.history.length && Number(row.episode_number) > highest) choices.referenceEpisodes.push(item);
+          }
+          try {
+            const feed = await client.rpc('novelight_comment_feed', { p_novel_id: scope.novelId, p_limit: 50 });
+            if (!feed?.error && Array.isArray(feed?.data) && feed.data.length <= 50) {
+              const comments = new Set();
+              for (const row of feed.data) {
+                if (typeof row.id !== 'string' || !uuid.test(row.id) || comments.has(row.id) || row.is_hidden !== false || row.is_spoiler !== false) continue;
+                comments.add(row.id); choices.comments.push({ id: row.id, novelId: scope.novelId, label: '公開コメント ' + comments.size });
+              }
+            }
+          } catch { /* Other reader features remain available without comments. */ }
+          await check(); open.remove();
+          for (const feature of pageFeatures[page]) {
+            const section = doc.createElement('section'); const title = doc.createElement('h3'); title.textContent = inputSpecs[feature][0];
+            section.appendChild(title); root.appendChild(section);
+            const form = buildSelectionForm(section, feature, choices, false, formalInputConfirmation(root, client, host, feature));
+            if (!form) throw new Error('unavailable'); host.forms.push(form);
+            mountTextExecution(root, client, host, section, feature, form);
+          }
+        } catch { host.dispose(); }
+      });
+      return true;
+    } catch { host.dispose(); return false; }
+  }
+
   function mountDormantPage(options) {
     try {
+      if (stagingInputHost(options.document, options.client, options.page)) {
+        if (stagingReaderPages.has(options.page)) return mountStagingReaderPage(options).catch(() => false);
+        if (stagingAuthorPages.has(options.page)) {
+          return mountStagingAuthorPage(options).catch(() => false);
+        }
+        return mountStagingReadOnlyPage(options).catch(() => false);
+      }
       return mountHiddenScreen(options);
     } catch {
       // An unavailable dormant UI must never break the existing page.
@@ -1178,7 +2245,10 @@
     createScreenController,
     buildSelectionForm,
     createOfflineScreenFlow,
+    mountTextExecution,
     openOfflineScreenFlow,
+    beginStagingReadOnlyPage,
+    clearStagingReadOnlyPage,
     mountDormantPage
   });
 })();
