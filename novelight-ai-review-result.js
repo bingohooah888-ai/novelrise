@@ -1621,7 +1621,7 @@
             return;
           }
           const win = doc.defaultView;
-          const digest = await win.crypto.subtle.digest('SHA-256', new win.TextEncoder().encode(sourceBody));
+          const digest = await win.crypto.subtle.digest('SHA-256', new win.TextEncoder().encode(JSON.stringify(sourceBody)));
           const reviewedBodyHash = Array.from(new Uint8Array(digest), (value) =>
             value.toString(16).padStart(2, '0')).join('');
           await check(revision);
