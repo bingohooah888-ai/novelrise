@@ -23,8 +23,18 @@ eligible AS (
   FROM eligible e JOIN pv USING(id)
 ), top_rows AS (
   SELECT r.rank,r.id,r.title,coalesce(p.display_name,'') AS author,
-    left(coalesce(r.description,''),700) AS description,r.thumbnail_url,r.content_rating,r.pv
+    left(coalesce(r.description,''),700) AS description,
+    CASE WHEN o.id IS NOT NULL AND b.public IS TRUE
+      THEN 'https://fiepaguycecrredwrcwx.supabase.co/storage/v1/object/public/novel-custom-covers/' || cc.storage_path
+      ELSE r.thumbnail_url END AS thumbnail_url,
+    CASE WHEN o.id IS NOT NULL AND b.public IS TRUE THEN 'author_custom' ELSE 'official' END AS cover_source,
+    r.content_rating,r.pv
   FROM ranked r LEFT JOIN public.profiles p ON p.id=r.user_id
+  LEFT JOIN public.novel_custom_covers cc ON cc.novel_id=r.id
+    AND cc.storage_path ~* ('^[0-9a-f-]{36}/' || r.id::text || '/[0-9a-f-]{36}[.](webp|png|jpg)$')
+  LEFT JOIN storage.buckets b ON b.id='novel-custom-covers'
+  LEFT JOIN storage.objects o ON o.bucket_id=b.id AND o.name=cc.storage_path
+    AND o.metadata->>'mimetype' IN ('image/webp','image/png','image/jpeg')
   WHERE r.rank<=10 ORDER BY r.rank,r.id
 )
 SELECT x.as_of, (SELECT count(*) FROM ranked) AS entries,
