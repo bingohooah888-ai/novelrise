@@ -455,7 +455,10 @@
     if (!episodeId) return false;
     const content = await waitFor('#card .content', { timeout: 30000 }).catch(() => null);
     if (!content) return false;
-    const early = captureContestEarlySignals(content);
+    // The episode page now starts contest tracking from its actual render path.
+    // Keep the old initializer only as a compatibility fallback for cached HTML.
+    const directContestReader = typeof window.NovelightContestReader?.start === 'function';
+    const early = directContestReader ? null : captureContestEarlySignals(content);
     const rowResult = await contestSetupRetry(async () => {
       const result = await clientInstance
         .from('episodes')
@@ -465,13 +468,13 @@
       if (result.error && (Number(result.status) === 0 ||
           [408, 502, 503, 504].includes(Number(result.status)))) throw result.error;
       return result;
-    }, () => early.isActive() && content.isConnected);
+    }, () => (!early || early.isActive()) && content.isConnected);
     if (!rowResult || rowResult.error || !rowResult.data || rowResult.data.status !== 'published') {
-      early.dispose();
+      early?.dispose();
       return false;
     }
     const row = rowResult.data;
-    void installContestReadTracker(row, content, clientInstance, early);
+    if (!directContestReader) void installContestReadTracker(row, content, clientInstance, early);
     const syncState = await hydrateRemoteProgress(clientInstance, [row.novel_id]);
     const stored = readProgress(row.novel_id);
     installResumeChip(content, stored, row);

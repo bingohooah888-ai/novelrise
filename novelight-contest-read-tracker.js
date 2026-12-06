@@ -1,15 +1,34 @@
 (function attachContestReaderTracker(global) {
   'use strict';
 
-  if (global.NOVELIGHT_CONTEST_READER_CLIENT_ENABLED !== true) return;
   const doc = global.document;
   if (!doc) return;
   const endpoint = '/api/november-contest-read';
-  const intervalMs = 12000;
+  // Server accepts 8–45s intervals, capped at 15 credited seconds.
+  const intervalMs = 11000;
   const inputs = ['scroll', 'wheel', 'touchmove', 'keydown'];
   const retryDelays = [2000, 5000];
   const recoverableReasons = new Set(['invalid_interval', 'invalid_sequence', 'session_expired']);
   let initialized = false;
+
+  function report(stage, reason) {
+    // Only bounded, fixed diagnostic codes; never log identity, cookies or tokens.
+    global.console?.warn?.('NOVELIGHT contest reader:', stage, reason);
+  }
+
+  async function probeReady(episodeId) {
+    const controller = new AbortController();
+    const timeout = global.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await global.fetch('/api/november-contest-reader-ready?episode_id=' + encodeURIComponent(String(episodeId)), {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal
+      });
+      if ([408, 502, 503, 504].includes(response.status)) throw new Error('temporary');
+      if (!response.ok) { report('readiness', 'http_rejected'); return false; }
+      const result = await response.json();
+      return result?.enabled === true;
+    } finally { global.clearTimeout(timeout); }
+  }
 
   function visibleRatio(content) {
     const shared = global.NovelightReadingSettings?.contentProgress;
@@ -31,12 +50,13 @@
         method: 'POST', headers, body: JSON.stringify(body),
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal
       });
-      const result = await response.json().catch(() => ({}));
-      if (response.ok) return result;
+      const result = await response.json().catch(() => null);
+      if (response.ok && result && typeof result.ok === 'boolean') return result;
+      if (response.ok) return { ok: false, transient: true };
       return {
         ok: false,
         transient: [408, 502, 503, 504].includes(response.status) &&
-          !['CONTEST_READING_DISABLED', 'GUEST_ISSUANCE_UNAVAILABLE'].includes(result.error)
+          !['CONTEST_READING_DISABLED', 'GUEST_ISSUANCE_UNAVAILABLE'].includes(result?.error)
       };
     } finally {
       global.clearTimeout(timeout);
@@ -48,7 +68,10 @@
     const episodeId = Number(context.episode?.id);
     if (!Number.isSafeInteger(episodeId) || episodeId <= 0) return;
     initialized = true;
-
+    if (context.authReady === false) { report('auth', 'session_unavailable'); return; }
+    let ready = context.readinessChecked === true;
+    let readinessRunning = false;
+    let readinessAttempts = 0;
     let mode = '';
     let sessionId = null;
     let sequence = 0;
@@ -56,7 +79,6 @@
     let interaction = Boolean(context.initialInteraction);
     let engaged = interaction;
     let eligibleInterval = false;
-    let idleBeats = 0;
     let speaking = Boolean(context.initialSpeaking);
     let ttsEnded = false;
     let disabled = false;
@@ -75,7 +97,6 @@
       sequence = 0;
       progress = 0;
       eligibleInterval = false;
-      idleBeats = 0;
       activeRequest = false;
       if (timer !== null) global.clearInterval(timer);
       if (retryTimer !== null) global.clearTimeout(retryTimer);
@@ -87,12 +108,31 @@
       reset();
     }
 
+    async function checkReadiness() {
+      if (ready || readinessRunning || disabled || suspended || global.navigator?.onLine === false) return;
+      readinessRunning = true;
+      try {
+        while (!disabled && !suspended && readinessAttempts < 3) {
+          readinessAttempts += 1;
+          try {
+            ready = await probeReady(episodeId);
+            if (!ready) { stop(); return; } // Ineligible pages remain silent.
+            if (!disabled && !suspended) void begin(speaking ? 'tts' : 'scroll');
+            return;
+          } catch {
+            if (readinessAttempts >= 3) { report('readiness', 'retry_exhausted'); stop(); return; }
+            await new Promise(resolve => global.setTimeout(resolve, readinessAttempts === 1 ? 1000 : 3000));
+          }
+        }
+      } finally { readinessRunning = false; }
+    }
+
     function recover() {
       if (ttsEnded) { reset(); speaking = false; return; }
       reset();
       if (disabled || suspended || doc.visibilityState !== 'visible' ||
           global.navigator?.onLine === false) return;
-      if (retries >= retryDelays.length) return stop();
+      if (retries >= retryDelays.length) { report('session', 'retry_exhausted'); return stop(); }
       retryTimer = global.setTimeout(() => {
         retryTimer = null;
         void begin(speaking ? 'tts' : 'scroll');
@@ -102,12 +142,8 @@
     async function beat() {
       if (disabled || suspended || !sessionId || activeRequest || doc.visibilityState !== 'visible' ||
           (mode === 'tts' && !speaking) || (mode === 'scroll' && speaking)) return;
-      // Opening a page starts the session, but never earns time before actual
-      // reader engagement. Stop idle sessions after two intervals.
-      if (!engaged && mode === 'scroll' && ++idleBeats >= 2) {
-        reset();
-        return;
-      }
+      // A session now starts only after engagement, so the first full interval
+      // is eligible without counting any pre-engagement time.
       const current = generation;
       activeRequest = true;
       const next = sequence + 1;
@@ -134,7 +170,7 @@
         }
         if (!result?.ok) {
           if (result?.transient || recoverableReasons.has(result?.reason)) recover();
-          else stop();
+          else { report('heartbeat', 'rejected'); stop(); }
           return;
         }
         if (ttsEnded) { reset(); speaking = false; return; }
@@ -150,8 +186,9 @@
     }
 
     async function begin(nextMode) {
-      if (disabled || suspended || activeRequest || sessionId || retryTimer !== null ||
-          doc.visibilityState !== 'visible' || global.navigator?.onLine === false) return;
+      if (disabled || suspended || !ready || activeRequest || sessionId || retryTimer !== null ||
+          doc.visibilityState !== 'visible' || global.navigator?.onLine === false ||
+          (nextMode === 'scroll' ? !engaged || speaking : !speaking)) return;
       reset();
       mode = nextMode;
       const current = generation;
@@ -162,7 +199,7 @@
           if (current !== generation) return;
           if (linked?.ok !== true) {
             if (linked?.transient) recover();
-            else stop();
+            else { report('link', 'rejected'); stop(); }
             return;
           }
           linkChecked = true;
@@ -172,7 +209,7 @@
         if (current !== generation) return;
         if (!result?.ok || !result.session_id) {
           if (result?.transient) recover();
-          else stop();
+          else { report('start', 'rejected'); stop(); }
           return;
         }
         sessionId = result.session_id;
@@ -234,7 +271,8 @@
         reset();
         engaged = interaction = false;
       } else if (!disabled && !suspended) {
-        void begin(speaking ? 'tts' : 'scroll');
+        if (!ready) void checkReadiness();
+        else void begin(speaking ? 'tts' : 'scroll');
       }
     }
     function onOffline() { reset(); }
@@ -257,9 +295,17 @@
       suspended = false;
       onVisibility();
     });
-    // No elapsed time is backdated; the server creates a new bounded session.
-    void begin(speaking ? 'tts' : 'scroll');
+    // Readiness starts at the actual render hook. Genuine input can arrive
+    // while the request is pending, but no time is credited before start.
+    if (ready) void begin(speaking ? 'tts' : 'scroll');
+    else void checkReadiness();
   }
 
-  doc.addEventListener('novelight:episode-rendered', event => mount(event.detail));
+  global.NovelightContestReader = Object.freeze({ start: mount });
+  // Compatibility for already-cached pages using the previous gated loader.
+  doc.addEventListener('novelight:episode-rendered', event => {
+    if (global.NOVELIGHT_CONTEST_READER_CLIENT_ENABLED === true) {
+      mount({ ...event.detail, readinessChecked: true });
+    }
+  });
 })(window);

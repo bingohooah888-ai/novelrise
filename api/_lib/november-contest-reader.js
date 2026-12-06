@@ -17,7 +17,16 @@ const MIN_SECRET_BYTES = 32;
 const MAX_BODY_BYTES = 1024;
 
 function jsonError(res, status, code) {
+  // All callers use fixed codes. No reader identity, request body or credentials.
+  if ([401, 403, 409, 429, 503].includes(status)) {
+    console.warn('NOVELIGHT contest reader rejected', status, code);
+  }
   return res.status(status).json({ ok: false, error: code });
+}
+
+function logRejectedSession(stage, reason) {
+  const known = ['invalid_request','contest_inactive','reader_unavailable','episode_unavailable','self_read','rate_limited','session_missing','session_expired','invalid_sequence','invalid_interval','episode_below_min_chars','valid_read_rule_unavailable'];
+  console.warn('NOVELIGHT contest reader rejected', stage, known.includes(reason) ? reason : 'other_rejection');
 }
 
 function requestOriginAllowed(req, allowedOrigin) {
@@ -379,6 +388,7 @@ export function createNovemberContestReaderHandler({
         );
         if (result.error) throw result.error;
         if (result.data?.ok !== true) {
+          logRejectedSession('start', result.data?.reason);
           return res
             .status(200)
             .json({ ok: false, reason: result.data?.reason || 'rejected' });
@@ -416,6 +426,7 @@ export function createNovemberContestReaderHandler({
       );
       if (beat.error) throw beat.error;
       if (beat.data?.ok !== true) {
+        logRejectedSession('heartbeat', beat.data?.reason);
         return res
           .status(200)
           .json({ ok: false, reason: beat.data?.reason || 'rejected' });
