@@ -329,3 +329,83 @@ body.novelight-page-contest .contest-interim-banner span {
     min-height:96px
   }
 }
+
+
+/* Interim ranking cards: fixed score and prize columns, independent of title length. */
+body.novelight-page-contest .contest-rank-card{
+  --rank-accent:#aab5c5;
+  display:grid;
+  grid-template-columns:52px 102px minmax(0,1fr);
+  align-items:center;
+  gap:16px;
+  padding:18px;
+  min-width:0;
+  border:1px solid #40516a;
+  border-radius:12px;
+  background:#172438;
+  color:#f9f2e1
+}
+body.novelight-page-contest .contest-rank-1{--rank-accent:#f3cc64}
+body.novelight-page-contest .contest-rank-2{--rank-accent:#d3dce9}
+body.novelight-page-contest .contest-rank-3{--rank-accent:#cd9569}
+body.novelight-page-contest :is(.contest-rank-4,.contest-rank-5){--rank-accent:#e4c47e}
+body.novelight-page-contest .contest-rank-card-prize{border-color:var(--rank-accent)}
+body.novelight-page-contest .contest-rank-place{
+  display:grid;justify-items:center;gap:4px;color:var(--rank-accent);
+  font-size:20px;font-weight:750;text-align:center
+}
+body.novelight-page-contest .contest-rank-mark{font-size:27px;line-height:1}
+body.novelight-page-contest .contest-rank-cover-link{display:block;min-width:0;border-radius:6px;overflow:hidden}
+body.novelight-page-contest .contest-rank-cover-link .contest-entry-cover{
+  width:100%;aspect-ratio:2/3;min-height:0;height:auto
+}
+body.novelight-page-contest .contest-rank-cover-link .contest-entry-cover-image{
+  width:100%;height:100%;object-fit:cover
+}
+body.novelight-page-contest .contest-rank-body{min-width:0}
+body.novelight-page-contest .contest-rank-head{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:12px;align-items:center
+}
+body.novelight-page-contest .contest-rank-identity{min-width:0}
+body.novelight-page-contest .contest-rank-title{
+  display:block;overflow-wrap:anywhere;color:#f9f2e1;
+  font-size:clamp(16px,2vw,21px);font-weight:750;line-height:1.45
+}
+body.novelight-page-contest .contest-rank-title:hover{text-decoration:underline}
+body.novelight-page-contest .contest-rank-author{
+  margin:7px 0 0;color:#bcc8d7;font-size:13px;overflow-wrap:anywhere
+}
+body.novelight-page-contest .contest-rank-metrics{
+  display:grid;grid-template-columns:100px 116px;gap:12px;
+  align-items:center;justify-content:center;min-width:0
+}
+body.novelight-page-contest .contest-rank-score{
+  color:var(--rank-accent);font-size:clamp(24px,3vw,34px);
+  line-height:1.15;text-align:center;font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere
+}
+body.novelight-page-contest .contest-rank-prize-slot{min-width:0;text-align:center}
+body.novelight-page-contest .contest-rank-prize-label{
+  display:inline-block;padding:7px 10px;border:1px solid #b99a5d;border-radius:6px;
+  background:#493b20;color:#f3d58d;font-size:16px;font-weight:700;white-space:nowrap
+}
+body.novelight-page-contest .contest-rank-description{
+  margin:12px 0 0;padding-top:10px;border-top:1px solid #40516a;
+  color:#d2d9e3;font-size:14px;line-height:1.6;min-height:calc(8em + 10px);
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;
+  overflow:hidden;overflow-wrap:anywhere;white-space:pre-line
+}
+@media(max-width:760px){
+  body.novelight-page-contest .contest-rank-card{
+    grid-template-columns:36px 72px minmax(0,1fr);gap:10px;padding:12px
+  }
+  body.novelight-page-contest .contest-rank-head{grid-template-columns:minmax(0,1fr);gap:8px}
+  body.novelight-page-contest .contest-rank-metrics{
+    grid-template-columns: minmax(0,80px) minmax(0,100px);gap:6px
+  }
+  body.novelight-page-contest .contest-rank-prize-label{font-size:13px;padding:5px}
+  body.novelight-page-contest .contest-rank-place{font-size:15px}
+  body.novelight-page-contest .contest-rank-mark{font-size:23px}
+  body.novelight-page-contest .contest-rank-description{font-size:12px}
+}
