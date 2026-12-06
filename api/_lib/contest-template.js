@@ -168,7 +168,7 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
           <div><small>第3回</small><strong>12月22日</strong><span>正午12:00 更新</span></div>
           <div><small>最終順位発表</small><strong>2027年1月1日以降</strong><span>12月31日終了・審査後に発表</span></div>
         </div>
-        <p class="contest-note">中間ランキングは12月7日から12月31日まで表示を継続します。発表回ごとの順位・得点を次回更新まで固定します。公開済みの順位はこのページで確認できます。</p>
+        <p class="contest-note">中間ランキングは12月7日から12月31日まで表示を継続します。発表回ごとの集計結果を次回更新まで固定します。第1回は開催期間中のPVによる暫定順位を掲載します。公開済みの順位はこのページから確認できます。</p>
       </div>
     </section>
 
