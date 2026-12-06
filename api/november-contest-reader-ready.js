@@ -1,4 +1,5 @@
 import { getSupabase } from './seo/public-page.js';
+import { contestStagingBinding } from './staging-browser-config.js';
 
 // Public, read-only launch probe. No reader identity or session is created.
 // Contest scoring stays behind the independent Production env + database gates.
@@ -29,6 +30,9 @@ export function createContestReaderReadyHandler({
       return res.status(200).json({ enabled: false });
     }
 
+    if (env.VERCEL_ENV === 'preview' && !contestStagingBinding(env)) {
+      return res.status(200).json({ enabled: false });
+    }
     const secret = env.NOVELIGHT_CONTEST_GUEST_SIGNING_SECRET;
     const secretValid =
       typeof secret === 'string' &&

@@ -2,12 +2,16 @@ import { readFile } from 'node:fs/promises';
 import { ensureFaviconHtml } from '../../shared/page/favicon.mjs';
 
 import { createClient } from '@supabase/supabase-js';
+import { contestStagingBinding } from '../staging-browser-config.js';
 
 export const SITE_ORIGIN = 'https://novelight.jp';
 
 let productionClient;
 
 export function getSupabase() {
+  if (process.env.NOVELIGHT_CONTEST_STAGING_PROBE === 'true' && !contestStagingBinding()) {
+    throw new Error('Star Festival Staging binding unavailable');
+  }
   if (!productionClient) {
     if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY) {
       throw new Error('Supabase server environment is unavailable');
