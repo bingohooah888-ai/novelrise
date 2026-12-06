@@ -87,9 +87,31 @@
         rankList.append(li);
       }
       rankSection.hidden = false;
+      activatePublishedBanner(data.scheduled_publish_at);
     } catch {
       // Missing or unpublished snapshot must not leak any rank data.
       rankSection.hidden = true;
+    }
+  }
+
+  function activatePublishedBanner(publishedAt) {
+    const date = new Date(publishedAt);
+    if (!Number.isFinite(date.getTime())) return;
+    const day = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(date);
+    const parts = Object.fromEntries(day.map(part => [part.type, part.value]));
+    const key = parts.year + '-' + parts.month + '-' + parts.day;
+    for (const banner of document.querySelectorAll('.contest-interim-banner')) {
+      const time = banner.querySelector('time');
+      if (time?.dateTime !== key) continue;
+      const status = banner.querySelector('span');
+      if (!status || status.querySelector('a')) continue;
+      const link = document.createElement('a');
+      link.href = '#contestRankingSection';
+      link.className = 'contest-rank-banner-link';
+      link.textContent = '中間ランキングを見る →';
+      status.replaceChildren(link);
     }
   }
 
