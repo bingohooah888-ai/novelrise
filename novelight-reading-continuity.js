@@ -343,73 +343,135 @@
   }
 
 
-  async function installContestReadTracker(row, content, clientInstance) {
-    // The scoring API and contest start are independently owner-gated.
-    // Probe only public, read-only readiness. Never create sessions in
-    // registration, outside the contest dates, or for non-entered works.
-    if (!content?.isConnected || !content.textContent?.trim()) return;
-    let ready = false;
-    try {
-      const response = await window.fetch(
-        '/api/november-contest-reader-ready?episode_id=' +
-          encodeURIComponent(String(row.id)),
-        { method: 'GET', credentials: 'same-origin', cache: 'no-store' }
-      );
-      if (!response.ok) return;
-      const result = await response.json();
-      ready = result?.enabled === true;
-    } catch {
-      // Never fail or block ordinary reading if the contest API is unavailable.
-      return;
-    }
-    if (!ready || !content.isConnected) return;
-    window.NOVELIGHT_CONTEST_READER_CLIENT_ENABLED = true;
-    // The visible published body is proof of this page's content gate, not
-    // proof of a human read. Never use cross-script lexical globals.
-    let session = null;
-    try {
-      const result = await clientInstance.auth.getSession();
-      if (result.error) return;
-      session = result.data?.session || null;
-    } catch {
-      return;
-    }
-    const isAuthor = Boolean(
-      session?.user?.id && session.user.id === row.user_id
-    );
-    if (isAuthor) return;
-    const script = document.createElement('script');
-    script.src = 'novelight-contest-read-tracker.js';
-    script.onload = () => {
-      document.dispatchEvent(
-        new CustomEvent('novelight:episode-rendered', {
-          detail: {
-            episode: row,
-            novel: { id: row.novel_id },
-            session,
-            isAuthor,
-            unlocked: true,
-            content
-          }
-        })
-      );
+  // Capture genuine input while the existing readiness/auth/script checks run.
+  // Only an engagement signal is retained; never reconstruct elapsed seconds.
+  function captureContestEarlySignals(content) {
+    let initialInteraction = false;
+    let initialSpeaking = false;
+    let active = true;
+    const inputs = ['scroll', 'wheel', 'touchmove', 'keydown'];
+    const note = event => {
+      if (document.visibilityState !== 'visible' || initialSpeaking) return;
+      if (event.type === 'keydown' &&
+          !['ArrowDown', 'ArrowLeft', 'PageDown', 'End', ' '].includes(event.key)) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(
+          String(event.target?.tagName || '').toUpperCase())) return;
+      initialInteraction = true;
     };
-    document.body.appendChild(script);
+    const tts = event => {
+      initialSpeaking = event.detail?.state === 'playing' && document.visibilityState === 'visible';
+    };
+    const hidden = () => {
+      if (document.visibilityState !== 'visible') initialInteraction = initialSpeaking = false;
+    };
+    inputs.forEach(name => window.addEventListener(name, note, { passive: true }));
+    content.addEventListener('scroll', note, { passive: true });
+    document.addEventListener('novelight:tts-state', tts);
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', dispose, { once: true });
+    function dispose() {
+      active = false;
+      window.removeEventListener('pagehide', dispose);
+      inputs.forEach(name => window.removeEventListener(name, note));
+      content.removeEventListener('scroll', note);
+      document.removeEventListener('novelight:tts-state', tts);
+      document.removeEventListener('visibilitychange', hidden);
+    }
+    return { dispose, isActive: () => active, consume() { dispose(); return { initialInteraction, initialSpeaking }; } };
+  }
+
+  async function contestSetupRetry(operation, canContinue) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!canContinue()) return null;
+      try { return await operation(); } catch (error) {
+        if (error?.permanent || attempt === 2) return null;
+      }
+      await new Promise(resolve => window.setTimeout(resolve, attempt === 0 ? 1000 : 3000));
+    }
+    return null;
+  }
+
+  async function installContestReadTracker(row, content, clientInstance, early) {
+    const signals = early || captureContestEarlySignals(content);
+    let left = false;
+    const leave = () => { left = true; signals.dispose(); };
+    window.addEventListener('pagehide', leave, { once: true });
+    const canContinue = () => !left && signals.isActive() && content?.isConnected && Boolean(content.textContent?.trim());
+    try {
+      if (!canContinue()) return;
+      const ready = await contestSetupRetry(async () => {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await window.fetch(
+            '/api/november-contest-reader-ready?episode_id=' + encodeURIComponent(String(row.id)),
+            { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal }
+          );
+          if ([408, 502, 503, 504].includes(response.status)) throw new Error('temporary readiness failure');
+          if (!response.ok) return false;
+          const result = await response.json();
+          return result?.enabled === true;
+        } finally { window.clearTimeout(timeout); }
+      }, canContinue);
+      if (ready !== true || !canContinue()) return;
+      const auth = await contestSetupRetry(async () => {
+        const result = await clientInstance.auth.getSession();
+        if (result.error) {
+          // Unknown/denied authentication must not be treated as a guest.
+          const status = Number(result.error.status);
+          if (status !== 0 && ![408, 502, 503, 504].includes(status) &&
+              result.error.name !== 'AuthRetryableFetchError') return null;
+          throw result.error;
+        }
+        return { session: result.data?.session || null };
+      }, canContinue);
+      if (!auth || !canContinue()) return;
+      const session = auth.session;
+      const isAuthor = Boolean(session?.user?.id && session.user.id === row.user_id);
+      if (isAuthor) return;
+      window.NOVELIGHT_CONTEST_READER_CLIENT_ENABLED = true;
+      const loaded = await contestSetupRetry(() => new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'novelight-contest-read-tracker.js';
+        // Retry only an explicit loading error; never duplicate a script whose
+        // execution might already have occurred.
+        script.onload = () => resolve(true);
+        script.onerror = () => { script.remove(); reject(new Error('tracker load failed')); };
+        document.body.appendChild(script);
+      }), canContinue);
+      if (loaded !== true || !canContinue()) return;
+      document.dispatchEvent(new CustomEvent('novelight:episode-rendered', {
+        detail: { episode: row, novel: { id: row.novel_id }, session, isAuthor,
+          unlocked: true, content, ...signals.consume() }
+      }));
+    } finally {
+      signals.dispose();
+      window.removeEventListener('pagehide', leave);
+    }
   }
 
   async function installEpisodeContinuity(clientInstance) {
     const episodeId = new URLSearchParams(window.location.search).get('id');
     if (!episodeId) return false;
-    const content = await waitFor('#card .content').catch(() => null);
+    const content = await waitFor('#card .content', { timeout: 30000 }).catch(() => null);
     if (!content) return false;
-    const rowResult = await clientInstance
-      .from('episodes')
-      .select('id,novel_id,episode_number,status,user_id')
-      .eq('id', episodeId)
-      .single();
-    if (rowResult.error || !rowResult.data || rowResult.data.status !== 'published') return false;
+    const early = captureContestEarlySignals(content);
+    const rowResult = await contestSetupRetry(async () => {
+      const result = await clientInstance
+        .from('episodes')
+        .select('id,novel_id,episode_number,status,user_id')
+        .eq('id', episodeId)
+        .single();
+      if (result.error && (Number(result.status) === 0 ||
+          [408, 502, 503, 504].includes(Number(result.status)))) throw result.error;
+      return result;
+    }, () => early.isActive() && content.isConnected);
+    if (!rowResult || rowResult.error || !rowResult.data || rowResult.data.status !== 'published') {
+      early.dispose();
+      return false;
+    }
     const row = rowResult.data;
-    void installContestReadTracker(row, content, clientInstance);
+    void installContestReadTracker(row, content, clientInstance, early);
     const syncState = await hydrateRemoteProgress(clientInstance, [row.novel_id]);
     const stored = readProgress(row.novel_id);
     installResumeChip(content, stored, row);

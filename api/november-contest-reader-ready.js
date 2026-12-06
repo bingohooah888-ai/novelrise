@@ -45,6 +45,7 @@ export function createContestReaderReadyHandler({
         .select('id,status,public_visible,starts_at,ends_at')
         .eq('contest_key', CONTEST_KEY)
         .maybeSingle();
+      if (error) return res.status(503).json({ enabled: false });
       const time = now();
       const start = Date.parse(data?.starts_at);
       const end = Date.parse(data?.ends_at);
@@ -66,7 +67,8 @@ export function createContestReaderReadyHandler({
         .select('novel_id,status')
         .eq('id', episodeId)
         .maybeSingle();
-      if (episode.error || episode.data?.status !== 'published') {
+      if (episode.error) return res.status(503).json({ enabled: false });
+      if (episode.data?.status !== 'published') {
         return res.status(200).json({ enabled: false });
       }
       const entry = await database
@@ -76,12 +78,11 @@ export function createContestReaderReadyHandler({
         .eq('novel_id', episode.data.novel_id)
         .eq('status', 'entered')
         .maybeSingle();
-      return res.status(200).json({
-        enabled: !entry.error && Boolean(entry.data?.id)
-      });
+      if (entry.error) return res.status(503).json({ enabled: false });
+      return res.status(200).json({ enabled: Boolean(entry.data?.id) });
     } catch {
       // Never expose operational secrets, RPC errors, or reader identities.
-      return res.status(200).json({ enabled: false });
+      return res.status(503).json({ enabled: false });
     }
   };
 }
