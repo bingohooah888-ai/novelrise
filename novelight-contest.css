@@ -281,3 +281,51 @@ body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-actio
 body.novelight-page-contest .contest-entry-card-reader .contest-entry-cover-placeholder{color:#e8c77f}
 body.novelight-page-contest .contest-entry-cover .novelight-official-thumbnail{width:100%;height:100%;min-height:0;border:0;border-radius:0}
 @media(max-width:560px){body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-copy h3{font-size:14px}body.novelight-page-contest .contest-entry-card-reader .contest-entry-card-tags span{font-size:11px}}
+
+
+/* Star Festival interim announcement banners. */
+body.novelight-page-contest .contest-interim-banners {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:14px;
+  margin:24px 0 0
+}
+body.novelight-page-contest .contest-interim-banner {
+  display:grid;
+  justify-items:center;
+  align-content:center;
+  gap:5px;
+  min-width:0;
+  min-height:112px;
+  padding:15px 12px;
+  border:1px solid rgba(224,190,118,.7);
+  border-radius:10px;
+  background:linear-gradient(135deg,#182a43,#0b1526);
+  box-shadow:inset 0 0 0 3px rgba(224,190,118,.06);
+  text-align:center;
+  color:#f9f5e9
+}
+body.novelight-page-contest .contest-interim-banner strong {
+  font-size:16px;
+  letter-spacing:.06em;
+  color:#f9f5e9
+}
+body.novelight-page-contest .contest-interim-banner time {
+  font-size:clamp(22px,3vw,30px);
+  line-height:1.25;
+  font-weight:700;
+  color:#edca7d
+}
+body.novelight-page-contest .contest-interim-banner span {
+  font-size:13px;
+  color:#e1e7ee
+}
+@media(max-width:560px){
+  body.novelight-page-contest .contest-interim-banners{
+    grid-template-columns:1fr;
+    gap:10px
+  }
+  body.novelight-page-contest .contest-interim-banner{
+    min-height:96px
+  }
+}
