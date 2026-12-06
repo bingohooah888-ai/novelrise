@@ -78,20 +78,9 @@
           'ja-JP', { timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric',
             hour: 'numeric', minute: '2-digit' }
         ) + '（日本時間）';
-      for (const work of data.rows) {
-        const li = document.createElement('li');
-        li.className = 'contest-ranking-item';
-        const place = document.createElement('strong');
-        place.textContent = String(work.rank) + '位';
-        const link = document.createElement('a');
-        link.href = 'novel.html?id=' + encodeURIComponent(work.novel_id);
-        link.textContent = String(work.title || '無題の作品');
-        const points = document.createElement('span');
-        points.className = 'contest-ranking-points';
-        points.textContent = String(work.points) + 'pt';
-        li.append(place, link, points);
-        rankList.append(li);
-      }
+      const works = await withRankingDetails(data.rows, !storedHideR15());
+      if (revision !== rankRevision) return;
+      for (const work of works) rankList.append(rankingCard(work));
       if (!data.rows.length) {
         const li = document.createElement('li');
         li.textContent = '現在表示できる参加作品はありません。';
@@ -102,6 +91,112 @@
       // Missing or unpublished snapshot must not leak any rank data.
       rankSection.hidden = true;
     }
+  }
+
+  // Enrich only the already-published ranking rows, using public work metadata.
+  async function withRankingDetails(works, includeR15) {
+    if (!works.length) return works;
+    const ids = works.map(work => String(work.novel_id));
+    const metadata = new Map();
+    const authors = new Map();
+    const ratings = includeR15 ? ['general', 'sensitive_15', 'mature'] : ['general'];
+    try {
+      const { data, error } = await client.from('novels')
+        .select('id,description,thumbnail_url')
+        .in('id', ids).eq('status', 'published')
+        .in('content_rating', ratings).in('ai_usage', ['human', 'ai_assisted']);
+      if (!error && Array.isArray(data)) {
+        for (const row of data) metadata.set(String(row.id), row);
+      }
+    } catch {
+      // The published ranking remains available if enrichment fails.
+    }
+    try {
+      const { data, error } = await client.rpc('novelight_public_card_authors', {
+        p_novel_ids: ids
+      });
+      if (!error && Array.isArray(data)) {
+        for (const row of data) authors.set(String(row.novel_id), row.author_name);
+      }
+    } catch {
+      // Do not request private profile data.
+    }
+    return works.map(work => ({
+      ...work,
+      description: metadata.get(String(work.novel_id))?.description || '',
+      thumbnail_url: metadata.get(String(work.novel_id))?.thumbnail_url || null,
+      author_name: authors.get(String(work.novel_id)) || ''
+    }));
+  }
+
+  function rankingCard(work) {
+    const rank = Number(work.rank);
+    const score = Number(work.points);
+    const prize = Number.isFinite(score) && score >= 1 &&
+      Number.isInteger(rank) && rank >= 1 && rank <= 5;
+    const li = document.createElement('li');
+    li.className = 'contest-rank-card';
+    if (prize) li.classList.add('contest-rank-card-prize');
+    if (rank >= 1 && rank <= 5 && Number.isInteger(rank)) {
+      li.classList.add('contest-rank-' + rank);
+    }
+
+    const place = document.createElement('div');
+    place.className = 'contest-rank-place';
+    if (rank >= 1 && rank <= 5) {
+      const mark = document.createElement('span');
+      mark.className = 'contest-rank-mark';
+      mark.textContent = rank <= 3 ? '♛' : '✦';
+      mark.setAttribute('aria-hidden', 'true');
+      place.append(mark);
+    }
+    const rankLabel = document.createElement('strong');
+    rankLabel.textContent = String(work.rank) + '位';
+    place.append(rankLabel);
+
+    const url = 'novel.html?id=' + encodeURIComponent(work.novel_id);
+    const coverLink = document.createElement('a');
+    coverLink.className = 'contest-rank-cover-link';
+    coverLink.href = url;
+    coverLink.setAttribute('aria-label', String(work.title || '無題の作品') + 'を読む');
+    coverLink.append(entryCover(work));
+
+    const body = document.createElement('div');
+    body.className = 'contest-rank-body';
+    const head = document.createElement('div');
+    head.className = 'contest-rank-head';
+    const identity = document.createElement('div');
+    identity.className = 'contest-rank-identity';
+    const title = document.createElement('a');
+    title.className = 'contest-rank-title';
+    title.href = url;
+    title.textContent = String(work.title || '無題の作品');
+    const author = document.createElement('p');
+    author.className = 'contest-rank-author';
+    author.textContent = work.author_name ? '作者：' + String(work.author_name) : '作者名未取得';
+    identity.append(title, author);
+
+    const metrics = document.createElement('div');
+    metrics.className = 'contest-rank-metrics';
+    const points = document.createElement('strong');
+    points.className = 'contest-rank-score';
+    points.textContent = String(work.points) + 'pt';
+    const prizeSlot = document.createElement('div');
+    prizeSlot.className = 'contest-rank-prize-slot';
+    if (prize) {
+      const badge = document.createElement('span');
+      badge.className = 'contest-rank-prize-label';
+      badge.textContent = '賞金圏内';
+      prizeSlot.append(badge);
+    }
+    metrics.append(points, prizeSlot);
+    head.append(identity, metrics);
+    const description = document.createElement('p');
+    description.className = 'contest-rank-description';
+    description.textContent = work.description || 'あらすじ未取得';
+    body.append(head, description);
+    li.append(place, coverLink, body);
+    return li;
   }
 
   // The contest itself controls the launch; 12/1 is not a client-only timer.
