@@ -81,12 +81,12 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
         </div>
         <div class="contest-interim-banner">
           <strong>第2回 中間発表</strong>
-          <time datetime="2026-12-14">12月14日</time>
+          <time datetime="2026-12-15">12月15日</time>
           <span>以降に見れます。</span>
         </div>
         <div class="contest-interim-banner">
           <strong>第3回 中間発表</strong>
-          <time datetime="2026-12-21">12月21日</time>
+          <time datetime="2026-12-22">12月22日</time>
           <span>以降に見れます。</span>
         </div>
       </div>
