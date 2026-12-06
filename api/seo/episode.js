@@ -100,7 +100,10 @@ export default async function handler(req, res) {
       : compactText(content) ||
         `${episode.title} — ${novel.title}のエピソードです。`;
     const canonical = canonicalUrl('episode', episode.id);
-    const ogData = await loadNovelOgData(novel.id);
+    // This validation-only branch must not create social-card storage objects.
+    const ogData = process.env.NOVELIGHT_CONTEST_STAGING_PROBE === 'true'
+      ? null
+      : await loadNovelOgData(novel.id);
     let socialCardImage = ogData?.imageUrl || '';
     if (ogData) {
       try {
