@@ -122,24 +122,37 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
       <p class="contest-kicker">HOW TO WIN</p>
       <h2 id="rulesTitle">あなたの読書が、作品のポイントになる。</h2>
       <p class="contest-section-copy">特別な投票は不要です。気になる作品を読むだけで応援できます。通常の読書と共通の有効読書判定を満たした話が対象です。同じ読者が1作品で有効読了した<strong>異なる話数と合計本文文字数の両方</strong>によって得点が変わり、最も高い到達段階のポイントだけを採用します。</p>
+      <p class="contest-note">2026年12月6日改定：読者の参加状況を踏まえて得点条件を見直しました。新ルールは12月1日からの保存済み有効読了記録にも適用します。開催途中の変更となることをお詫び申し上げます。</p>
       <div class="contest-points-grid">
         <article class="contest-points-card">
           <span class="contest-points-level">STEP 01</span>
-          <h3>3話以上</h3>
+          <h3>1話以上</h3>
           <strong>1<span>pt</span></strong>
-          <p>有効読了した本文合計1,500文字以上</p>
+          <p>有効読了した本文合計500文字以上</p>
         </article>
         <article class="contest-points-card">
           <span class="contest-points-level">STEP 02</span>
-          <h3>5話以上</h3>
-          <strong>3<span>pt</span></strong>
-          <p>有効読了した本文合計3,000文字以上</p>
+          <h3>2話以上</h3>
+          <strong>2<span>pt</span></strong>
+          <p>有効読了した本文合計1,000文字以上</p>
         </article>
         <article class="contest-points-card">
           <span class="contest-points-level">STEP 03</span>
-          <h3>10話以上</h3>
+          <h3>3話以上</h3>
+          <strong>3<span>pt</span></strong>
+          <p>有効読了した本文合計1,500文字以上</p>
+        </article>
+        <article class="contest-points-card">
+          <span class="contest-points-level">STEP 04</span>
+          <h3>4話以上</h3>
+          <strong>4<span>pt</span></strong>
+          <p>有効読了した本文合計2,000文字以上</p>
+        </article>
+        <article class="contest-points-card">
+          <span class="contest-points-level">STEP 05</span>
+          <h3>5話以上</h3>
           <strong>5<span>pt</span></strong>
-          <p>有効読了した本文合計6,000文字以上</p>
+          <p>有効読了した本文合計2,500文字以上</p>
         </article>
       </div>
       <p class="contest-note">本文200文字未満の話は話数・文字数のどちらにも含めません。ログインしていない読者も対象です。1読者・1作品あたり最大5pt。同じ話の読み直しは加算されず、文字数水増しなど不正が疑われる記録は運営審査の対象になります。</p>
