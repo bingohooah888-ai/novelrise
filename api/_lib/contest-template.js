@@ -73,6 +73,23 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
       <div class="contest-list-bottom">
         <button type="button" id="contestMoreButton" class="contest-button contest-button-secondary" hidden>もっと見る</button>
       </div>
+      <div class="contest-interim-banners" role="group" aria-label="星灯祭 中間発表のご案内">
+        <div class="contest-interim-banner">
+          <strong>第1回 中間発表</strong>
+          <time datetime="2026-12-07">12月7日</time>
+          <span>以降に見れます。</span>
+        </div>
+        <div class="contest-interim-banner">
+          <strong>第2回 中間発表</strong>
+          <time datetime="2026-12-14">12月14日</time>
+          <span>以降に見れます。</span>
+        </div>
+        <div class="contest-interim-banner">
+          <strong>第3回 中間発表</strong>
+          <time datetime="2026-12-21">12月21日</time>
+          <span>以降に見れます。</span>
+        </div>
+      </div>
     </section>
 
     <section class="contest-shell contest-section" id="contestRankingSection" aria-labelledby="contestRankingTitle" hidden>
