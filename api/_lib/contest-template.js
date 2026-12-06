@@ -163,7 +163,7 @@ export const contestPageTemplate = String.raw`<!DOCTYPE html>
         <p class="contest-kicker">RANKING SCHEDULE</p>
         <h2>順位は3回の中間発表で更新。</h2>
         <div class="contest-timeline-grid">
-          <div><small>第1回</small><strong>12月7日</strong><span>正午12:00 公開</span></div>
+          <div><small>第1回</small><strong>12月7日</strong><span>午前10時前後 公開予定</span></div>
           <div><small>第2回</small><strong>12月15日</strong><span>正午12:00 更新</span></div>
           <div><small>第3回</small><strong>12月22日</strong><span>正午12:00 更新</span></div>
           <div><small>最終順位発表</small><strong>2027年1月1日以降</strong><span>12月31日終了・審査後に発表</span></div>

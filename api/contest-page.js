@@ -1,4 +1,6 @@
 import { contestPageTemplate } from './_lib/contest-template.js';
+import { interimPvSnapshot } from './_lib/contest-pv-snapshot.js';
+import { renderPvRanking, canShowPvRanking, linkFirstInterimBanner } from './_lib/contest-pv-ranking.js';
 import { getSupabase, methodAllowed, sendHtml } from './seo/public-page.js';
 
 const KEY = 'novelight-november-2026';
@@ -30,7 +32,18 @@ export function createContestPageHandler(getDatabase = getSupabase) {
         .maybeSingle();
 
       if (error || !isContestVisible(data)) return notFound(res);
-      return sendHtml(req, res, contestPageTemplate);
+      // No timer or admin endpoint can populate this immutable release snapshot.
+      // Its empty state remains fail-closed until the owner approves a new release.
+      const published = canShowPvRanking(interimPvSnapshot, data.status);
+      if (req.query?.ranking === 'pv') {
+        if (!published) return notFound(res);
+        return sendHtml(req, res, renderPvRanking(interimPvSnapshot), {
+          indexable: false
+        });
+      }
+      return sendHtml(req, res, published
+        ? linkFirstInterimBanner(contestPageTemplate)
+        : contestPageTemplate);
     } catch {
       return notFound(res);
     }
