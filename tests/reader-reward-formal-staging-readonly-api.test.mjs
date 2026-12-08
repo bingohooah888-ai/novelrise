@@ -5,11 +5,21 @@ import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import {
   createFormalStagingReadOnlyHandler,
+  createStagingRlsProofHttp,
   createStagingReadOnlyFormalApplication,
+  createStagingFormalTlsOptions,
+  deriveStagingReadOnlySessionPoolerUrl,
+  verifyStagingFormalRootCa,
   withStagingVerifiedReaderQuery,
   stagingReadOnlyGate
 } from '../api/_lib/reader-reward/formal-staging-readonly-runtime.js';
 import { createUnregisteredFormalApplication } from '../api/_lib/reader-reward/formal-application-host.js';
+import {
+  classifyStagingReaderConnectionFailure,
+  classifyStagingReaderDatabaseRoute,
+  classifyStagingReaderReadFailure,
+  createFormalUsageHttpHandlers
+} from '../api/_lib/reader-reward/formal-usage-http.js';
 import readerEntry from '../api/scout-formal-reader.js';
 import adminEntry from '../api/scout-formal-admin.js';
 
@@ -162,6 +172,124 @@ test('read-only gate rejects every write and unrelated reward view before DB acc
   assert.equal(created, 0);
 });
 
+test('Staging Session Pooler TLS verifies the pinned Supabase CA and host', () => {
+  const original =
+    'postgresql://novelight_formal_reader_ro:unit-test-only@db.wmlzjgvxgoyrovdhbqbg.supabase.co:5432/postgres';
+  const env = {
+    ...ACTIVE,
+    PGSSLMODE: 'require',
+    STAGING_FORMAL_RO_DATABASE_URL: original
+  };
+  const tls = createStagingFormalTlsOptions(env);
+  assert.equal(tls.servername, 'aws-0-ap-northeast-1.pooler.supabase.com');
+  assert.equal(tls.rejectUnauthorized, true);
+  assert.equal(verifyStagingFormalRootCa(tls.ca), true);
+  assert.equal(env.STAGING_FORMAL_RO_DATABASE_URL, original);
+  assert.throws(
+    () => verifyStagingFormalRootCa(tls.ca + 'TAMPER'),
+    /FORMAL_STAGING_TLS_CA_UNVERIFIED/
+  );
+  assert.throws(
+    () => createStagingFormalTlsOptions({ ...env, VERCEL_ENV: 'production' }),
+    /FORMAL_STAGING_ROUTE_DISABLED/
+  );
+});
+
+test('Vercel includes the pinned CA only in both Staging formal API functions', () => {
+  const root = JSON.parse(
+    readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')
+  );
+  assert.equal(
+    root.functions['api/scout-formal-reader.js'].includeFiles,
+    'certificates/supabase-root-2021.crt'
+  );
+  assert.equal(
+    root.functions['api/scout-formal-admin.js'].includeFiles,
+    'certificates/supabase-root-2021.crt'
+  );
+});
+
+test('Staging read-only DIRECT route becomes official Session Pooler only in memory', () => {
+  const original =
+    'postgresql://novelight_formal_reader_ro:temporary-unit-password@db.wmlzjgvxgoyrovdhbqbg.supabase.co:5432/postgres';
+  const env = {
+    ...ACTIVE,
+    PGSSLMODE: 'require',
+    STAGING_FORMAL_RO_DATABASE_URL: original
+  };
+  const derived = deriveStagingReadOnlySessionPoolerUrl(env);
+  const source = new URL(original);
+  const target = new URL(derived);
+  assert.equal(target.hostname, 'aws-0-ap-northeast-1.pooler.supabase.com');
+  assert.equal(
+    target.username,
+    'novelight_formal_reader_ro.wmlzjgvxgoyrovdhbqbg'
+  );
+  assert.equal(target.password, source.password);
+  assert.equal(target.port, '5432');
+  assert.equal(target.pathname, source.pathname);
+  assert.equal(target.protocol, source.protocol);
+  assert.equal(target.search, '');
+  assert.equal(target.hash, '');
+  assert.equal(env.STAGING_FORMAL_RO_DATABASE_URL, original);
+  assert.equal(
+    verifyStagingReadOnlyDatabaseTarget({
+      ...env,
+      STAGING_FORMAL_RO_DATABASE_URL: derived
+    }),
+    derived
+  );
+  assert.equal(classifyStagingReaderDatabaseRoute(derived), 'POOLER');
+  assert.equal(classifyStagingReaderDatabaseRoute(original), 'DIRECT');
+});
+
+test('Staging Session Pooler derivation fails closed for unexpected routes', () => {
+  const valid =
+    'postgresql://novelight_formal_reader_ro:temporary-unit-password@db.wmlzjgvxgoyrovdhbqbg.supabase.co:5432/postgres';
+  const env = {
+    ...ACTIVE,
+    PGSSLMODE: 'require',
+    STAGING_FORMAL_RO_DATABASE_URL: valid
+  };
+  const invalid = [
+    { VERCEL_ENV: 'production' },
+    { STAGING_PROJECT_REF: 'fiepaguycecrredwrcwx' },
+    { PGSSLMODE: 'disable' },
+    { STAGING_FORMAL_RO_DATABASE_URL: valid.replace(':5432/', ':6543/') },
+    {
+      STAGING_FORMAL_RO_DATABASE_URL: valid.replace(
+        'novelight_formal_reader_ro:',
+        'postgres:'
+      )
+    },
+    {
+      STAGING_FORMAL_RO_DATABASE_URL: valid.replace(
+        'db.wmlzjgvxgoyrovdhbqbg.supabase.co',
+        'db.fiepaguycecrredwrcwx.supabase.co'
+      )
+    },
+    {
+      STAGING_FORMAL_RO_DATABASE_URL: valid.replace(
+        'db.wmlzjgvxgoyrovdhbqbg.supabase.co',
+        'aws-0-ap-northeast-1.pooler.supabase.com'
+      )
+    },
+    {
+      STAGING_FORMAL_RO_DATABASE_URL: valid.replace(
+        'temporary-unit-password',
+        ''
+      )
+    }
+  ];
+  for (const override of invalid) {
+    assert.throws(
+      () => deriveStagingReadOnlySessionPoolerUrl({ ...env, ...override }),
+      /FORMAL_STAGING_(?:ROUTE_DISABLED|READER_DB_INVALID)/
+    );
+  }
+  assert.equal(env.STAGING_FORMAL_RO_DATABASE_URL, valid);
+});
+
 test('Staging database connection refuses a Production Postgres target before open', () => {
   const bad = {
     ...ACTIVE,
@@ -243,7 +371,7 @@ test('verified Auth reader inspects only their canonical Point/XP and Level/Wall
     queries.some((q) => q.sql.includes('auth.users')),
     false
   );
-  assert.equal(application.getNewReaderSummary, undefined);
+  assert.equal(typeof application.getNewReaderSummary, 'function');
   const earnings = await application.drainDueEarnings();
   assert.equal(earnings.status, 'formal_worker_disabled');
   const write = response();
@@ -258,9 +386,32 @@ test('verified Auth reader inspects only their canonical Point/XP and Level/Wall
   });
   const summary = response();
   await admin(request('new_readers'), summary);
-  assert.equal(summary.code, 503);
-  assert.equal(summary.body.error, 'FORMAL_NEW_READER_UNAVAILABLE');
-  assert.equal(queries.length, 1);
+  assert.equal(summary.code, 200);
+  assert.equal(summary.body.status, 'staging_verified_admin_reader_only');
+  assert.equal(summary.body.scope, 'verified_admin_self_only');
+  assert.equal(
+    summary.body.readerStatus,
+    'new_reader_ready_for_initialization'
+  );
+  assert.deepEqual(summary.body.counts, {
+    pointRows: 0,
+    xpRows: 0,
+    levelRows: 0,
+    walletRows: 0
+  });
+  assert.equal(summary.body.totalRegistered, null);
+  assert.equal(summary.body.initialized, null);
+  assert.equal(summary.body.partial, null);
+  assert.equal(summary.body.readyForPublicRelease, false);
+  assert.equal(queries.length, 2);
+  assert.deepEqual(
+    queries.map((q) => q.args),
+    [[USER], [USER]]
+  );
+  assert.equal(
+    queries.some((q) => q.sql.includes('auth.users')),
+    false
+  );
 });
 
 test('missing Auth created_at fails closed without any DB read', async () => {
@@ -529,6 +680,335 @@ test('Staging RLS read scope uses transaction-local verified reader and post-ref
     activeRoleReviewSql,
     /\bFOR (?:INSERT|UPDATE|DELETE|ALL)\b/i
   );
-  assert.match(stagingRoleReviewSql, /admin GET \?view=new_readers: DISABLED/);
+  assert.match(
+    stagingRoleReviewSql,
+    /admin GET \?view=new_readers: VERIFIED ADMIN SELF ONLY/
+  );
   assert.match(stagingRoleReviewSql, /Custom GUC values are/);
+});
+
+test('Staging reader GET diagnostic maps safe fixed categories only', () => {
+  const cases = [
+    [{ code: 'CERT_HAS_EXPIRED' }, 'P1_TLS'],
+    [{ code: 'ERR_TLS_CERT_ALTNAME_INVALID' }, 'P1_TLS'],
+    [{ code: 'ETIMEDOUT' }, 'P1_TIMEOUT'],
+    [{ message: 'connection timeout' }, 'P1_TIMEOUT'],
+    [{ code: 'ECONNREFUSED' }, 'P1_CONNECT'],
+    [{ code: '28P01' }, 'P1_CONNECT'],
+    [{ code: '08006' }, 'P1_CONNECT'],
+    [{ code: '42501' }, 'P1_SQL'],
+    [{ code: '42P01' }, 'P1_SQL'],
+    [{ message: 'opaque exception with a secret' }, 'P1_OTHER']
+  ];
+  for (const [error, expected] of cases) {
+    assert.equal(classifyStagingReaderReadFailure(error), expected);
+  }
+});
+
+test('Staging DB route diagnostic reveals only a fixed connection type', () => {
+  const direct =
+    'postgresql://novelight_formal_reader_ro:dummy@db.wmlzjgvxgoyrovdhbqbg.supabase.co:5432/postgres';
+  const pooler =
+    'postgresql://novelight_formal_reader_ro.wmlzjgvxgoyrovdhbqbg:dummy@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres';
+  assert.equal(classifyStagingReaderDatabaseRoute(direct), 'DIRECT');
+  assert.equal(classifyStagingReaderDatabaseRoute(pooler), 'POOLER');
+  assert.equal(classifyStagingReaderDatabaseRoute('REDACTED'), 'UNKNOWN');
+  assert.equal(classifyStagingReaderDatabaseRoute(undefined), 'UNKNOWN');
+  assert.equal(
+    classifyStagingReaderDatabaseRoute(
+      direct.replace('wmlzjgvxgoyrovdhbqbg', 'productionotherref')
+    ),
+    'UNKNOWN'
+  );
+  assert.equal(
+    classifyStagingReaderDatabaseRoute(direct.replace(':dummy@', ':@')),
+    'UNKNOWN'
+  );
+});
+
+test('Staging DB connection diagnostics expose fixed subcodes only', () => {
+  const cases = [
+    [{ code: '28P01' }, 'P1_CONNECT_AUTH'],
+    [{ code: 'ENOTFOUND' }, 'P1_CONNECT_DNS'],
+    [{ code: 'EAI_AGAIN' }, 'P1_CONNECT_DNS'],
+    [{ code: 'ENETUNREACH' }, 'P1_CONNECT_NETWORK'],
+    [{ code: 'EHOSTUNREACH' }, 'P1_CONNECT_NETWORK'],
+    [{ code: 'ECONNREFUSED' }, 'P1_CONNECT_REFUSED'],
+    [{ code: 'ECONNRESET' }, 'P1_CONNECT_DROPPED'],
+    [{ code: '08006' }, 'P1_CONNECT_DROPPED'],
+    [{ code: '53300' }, 'P1_CONNECT_SERVER'],
+    [{ message: 'hidden private connection credential' }, 'P1_CONNECT_OTHER']
+  ];
+  for (const [error, expected] of cases) {
+    assert.equal(classifyStagingReaderConnectionFailure(error), expected);
+  }
+});
+
+test('only scoped Staging reader GET adds fixed failure header', async () => {
+  const failure = Object.assign(
+    new Error('private URL, password and bearer must not be returned'),
+    { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }
+  );
+  const service = Object.fromEntries(
+    [
+      'getReaderSnapshot',
+      'requestExchange',
+      'requestAiUse',
+      'listPendingExchanges',
+      'listRefundCandidates',
+      'resolveExchange',
+      'refundCommitted'
+    ].map((name) => [name, () => null])
+  );
+  const supabase = {
+    auth: { getUser: async () => ({ data: { user: { id: USER } } }) }
+  };
+  const args = {
+    supabase,
+    service,
+    inspectNewReader: async () => {
+      throw failure;
+    }
+  };
+  const staging = createFormalUsageHttpHandlers({
+    ...args,
+    env: {
+      ...ACTIVE,
+      STAGING_FORMAL_RO_DATABASE_URL:
+        'postgresql://novelight_formal_reader_ro:dummy@db.wmlzjgvxgoyrovdhbqbg.supabase.co:5432/postgres'
+    }
+  });
+  const stagingResult = response();
+  await staging.reader(request('new_reader'), stagingResult);
+  assert.equal(stagingResult.code, 503);
+  assert.deepEqual(stagingResult.body, {
+    ok: false,
+    error: 'FORMAL_REWARD_UNAVAILABLE'
+  });
+  assert.equal(stagingResult.headers['X-NOVELIGHT-P1-Read-Failure'], 'P1_TLS');
+  assert.equal(stagingResult.headers['X-NOVELIGHT-P1-DB-Route'], 'DIRECT');
+  assert.equal(
+    stagingResult.headers['X-NOVELIGHT-P1-Connect-Detail'],
+    undefined
+  );
+  assert.doesNotMatch(
+    JSON.stringify(stagingResult),
+    /private URL|password|bearer/
+  );
+
+  const production = createFormalUsageHttpHandlers({
+    ...args,
+    env: { ...ACTIVE, VERCEL_ENV: 'production' }
+  });
+  const productionResult = response();
+  await production.reader(request('new_reader'), productionResult);
+  assert.equal(productionResult.code, 503);
+  assert.equal(
+    productionResult.headers['X-NOVELIGHT-P1-Read-Failure'],
+    undefined
+  );
+  assert.equal(productionResult.headers['X-NOVELIGHT-P1-DB-Route'], undefined);
+  assert.equal(
+    productionResult.headers['X-NOVELIGHT-P1-Connect-Detail'],
+    undefined
+  );
+
+  const unauthorized = request('new_reader');
+  unauthorized.headers = { ...headers, authorization: '' };
+  const denied = response();
+  await staging.reader(unauthorized, denied);
+  assert.equal(denied.code, 401);
+  assert.equal(denied.headers['X-NOVELIGHT-P1-Read-Failure'], undefined);
+  assert.equal(denied.headers['X-NOVELIGHT-P1-DB-Route'], undefined);
+  assert.equal(denied.headers['X-NOVELIGHT-P1-Connect-Detail'], undefined);
+
+  const connectionFailure = Object.assign(
+    new Error('cannot reach private address'),
+    { code: 'ENETUNREACH' }
+  );
+  const scopedPooler = createFormalUsageHttpHandlers({
+    ...args,
+    inspectNewReader: async () => {
+      throw connectionFailure;
+    },
+    env: {
+      ...ACTIVE,
+      STAGING_FORMAL_RO_DATABASE_URL:
+        'postgresql://novelight_formal_reader_ro.wmlzjgvxgoyrovdhbqbg:dummy@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres'
+    }
+  });
+  const connectResult = response();
+  await scopedPooler.reader(request('new_reader'), connectResult);
+  assert.equal(connectResult.code, 503);
+  assert.equal(
+    connectResult.headers['X-NOVELIGHT-P1-Read-Failure'],
+    'P1_CONNECT'
+  );
+  assert.equal(connectResult.headers['X-NOVELIGHT-P1-DB-Route'], 'POOLER');
+  assert.equal(
+    connectResult.headers['X-NOVELIGHT-P1-Connect-Detail'],
+    'P1_CONNECT_NETWORK'
+  );
+  assert.deepEqual(connectResult.body, {
+    ok: false,
+    error: 'FORMAL_REWARD_UNAVAILABLE'
+  });
+});
+
+const P2_ADMIN = '2e8848b5-c92a-4d67-9f9f-fbfc76854f5e';
+const P2_FIXTURE = '35a08993-05ff-4626-b88e-dd23ac4322ad';
+const P2_OTHER = '8b5d06e7-24f1-4f47-ba57-d90722da7e94';
+const P2_ENV = {
+  ...ACTIVE,
+  NOVELIGHT_ADMIN_USER_IDS: P2_ADMIN,
+  VERCEL_GIT_COMMIT_REF:
+    'feature/scout-formal-qualified-earnings-offline-20261116'
+};
+const P2_VIEW = 'point_xp_rls_proof';
+
+function p2Fixture({
+  env = P2_ENV,
+  user = P2_ADMIN,
+  mutate = (row) => row
+} = {}) {
+  const calls = [];
+  const pool = {
+    async withVerifiedReaderQuery(scope, run) {
+      return run(async (sql, args) => {
+        calls.push({ scope, sql, args });
+        const own = scope === P2_FIXTURE;
+        return {
+          rows: [
+            mutate(
+              {
+                role_ok: true,
+                read_only: true,
+                reader_scope: scope,
+                point_rls: true,
+                xp_rls: true,
+                point_rows: own ? '3' : '0',
+                xp_rows: own ? '2' : '0'
+              },
+              scope
+            )
+          ]
+        };
+      });
+    }
+  };
+  const supabase = {
+    auth: {
+      getUser: async () => ({ data: { user: { id: user } } })
+    }
+  };
+  const rlsProofHttp = createStagingRlsProofHttp({ pool, supabase, env });
+  const handler = createFormalStagingReadOnlyHandler({
+    role: 'admin',
+    env,
+    build: () => ({ rlsProofHttp })
+  });
+  return { handler, calls };
+}
+
+test('P2 fixed RLS proof compares the same fixture and SQL under isolated scopes', async () => {
+  const { handler, calls } = p2Fixture();
+  const res = response();
+  await handler(request(P2_VIEW), res);
+  assert.equal(res.code, 200);
+  assert.equal(res.body.status, 'p2_point_xp_rls_isolation_verified');
+  assert.deepEqual(res.body.positiveControl, { point: 3, xp: 2 });
+  assert.deepEqual(res.body.negativeControl, { point: 0, xp: 0 });
+  assert.equal(res.body.pointXpDataIsolationProven, true);
+  assert.equal(res.body.readyForPublicRelease, false);
+  assert.deepEqual(
+    calls.map((call) => call.scope),
+    [P2_FIXTURE, P2_OTHER, P2_FIXTURE]
+  );
+  assert.equal(new Set(calls.map((call) => call.sql)).size, 1);
+  for (const call of calls) {
+    assert.deepEqual(call.args, [P2_FIXTURE]);
+    assert.match(call.sql, /^\s*select\s/i);
+  }
+  assert.equal(JSON.stringify(res.body).includes(P2_FIXTURE), false);
+});
+
+test('P2 proof refuses unauthorized identity, arbitrary input, writes and environment drift', async () => {
+  const cases = [
+    { options: { user: P2_OTHER }, req: request(P2_VIEW), code: 403 },
+    {
+      options: {
+        user: P2_OTHER,
+        env: { ...P2_ENV, NOVELIGHT_ADMIN_USER_IDS: P2_OTHER }
+      },
+      req: request(P2_VIEW),
+      code: 403
+    },
+    { req: { ...request(P2_VIEW), headers: {} }, code: 401 },
+    {
+      req: {
+        ...request(P2_VIEW),
+        headers: { ...headers, origin: 'https://evil.example' }
+      },
+      code: 403
+    },
+    { req: request(P2_VIEW, 'POST'), code: 405 },
+    { req: request('rls_isolation_proof'), code: 404 },
+    { req: request(P2_VIEW, 'GET', { userId: P2_OTHER }), code: 404 },
+    { req: request(P2_VIEW, 'GET', { sql: 'select 1' }), code: 404 },
+    {
+      options: { env: { ...P2_ENV, VERCEL_ENV: 'production' } },
+      req: request(P2_VIEW),
+      code: 404
+    },
+    {
+      options: { env: { ...P2_ENV, VERCEL_GIT_COMMIT_REF: 'other' } },
+      req: request(P2_VIEW),
+      code: 404
+    },
+    {
+      options: { env: { ...P2_ENV, STAGING_PROJECT_REF: 'other' } },
+      req: request(P2_VIEW),
+      code: 404
+    }
+  ];
+  for (const item of cases) {
+    const { handler, calls } = p2Fixture(item.options);
+    const res = response();
+    await handler(item.req, res);
+    assert.equal(res.code, item.code);
+    assert.equal(calls.length, 0);
+  }
+  const reader = createFormalStagingReadOnlyHandler({
+    role: 'reader',
+    env: P2_ENV,
+    build: () => {
+      throw new Error('MUST_NOT_BUILD');
+    }
+  });
+  const res = response();
+  await reader(request(P2_VIEW), res);
+  assert.equal(res.code, 404);
+});
+
+test('P2 proof holds on role, transaction, scope, RLS, missing fixture or leakage', async () => {
+  const failures = [
+    (row) => ({ ...row, role_ok: false }),
+    (row) => ({ ...row, read_only: false }),
+    (row) => ({ ...row, reader_scope: P2_OTHER }),
+    ...['point_rls', 'xp_rls'].map((key) => (row) => ({
+      ...row,
+      [key]: false
+    })),
+    (row) => ({ ...row, point_rows: '0' }),
+    (row) => ({ ...row, xp_rows: '0' }),
+    (row, scope) => (scope === P2_OTHER ? { ...row, point_rows: '1' } : row),
+    (row, scope) => (scope === P2_OTHER ? { ...row, xp_rows: '1' } : row)
+  ];
+  for (const mutate of failures) {
+    const { handler } = p2Fixture({ mutate });
+    const res = response();
+    await handler(request(P2_VIEW), res);
+    assert.equal(res.code, 503);
+    assert.deepEqual(res.body, { ok: false, error: 'P2_RLS_PROOF_HOLD' });
+  }
 });

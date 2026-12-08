@@ -74,14 +74,35 @@ export function createUnregisteredFormalPostgresRewardHost({
   readFormalAccount,
   readCanonicalPointHistory,
   unitVerification,
+  stage1ReleaseAt,
   now,
   ...host
 } = {}) {
   if (typeof pool?.query !== 'function')
     throw new TypeError('Trusted PostgreSQL query executor required');
+  const stage1 = host.releaseConfiguration?.formalStage1SplitAssets === true;
+  if (stage1 !== (stage1ReleaseAt !== undefined))
+    throw new Error('FORMAL_STAGE1_RELEASE_TIMESTAMP_REQUIRED');
+  // The Stage 1 service contract is not yet connected. Prepare only the
+  // dormant reader composition; do not activate the legacy usage service.
+  if (
+    stage1 &&
+    (host.releaseConfiguration?.formalRewardsEnabled === true ||
+      host.releaseConfiguration?.formalEarningsEnabled === true ||
+      host.releaseConfiguration?.productionCutoverApproved === true)
+  )
+    throw new Error('FORMAL_STAGE1_SERVICE_NOT_CONNECTED');
+  if (stage1)
+    host.releaseConfiguration = Object.freeze({
+      ...host.releaseConfiguration,
+      formalRewardsEnabled: false,
+      formalEarningsEnabled: false,
+      productionCutoverApproved: false
+    });
   const canonicalReader = createFormalCanonicalReader({
     query: pool.query.bind(pool),
     unitVerification,
+    stage1ReleaseAt,
     now
   });
   const repository = createFormalUsagePostgresRepository({

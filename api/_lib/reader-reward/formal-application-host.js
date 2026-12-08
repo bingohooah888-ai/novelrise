@@ -55,6 +55,21 @@ export function createUnregisteredFormalApplication({
       releaseConfiguration?.productionCutoverApproved === true)
   )
     throw new TypeError('Staging synthetic proof must keep rewards disabled');
+  const stage1 = releaseConfiguration?.formalStage1SplitAssets === true;
+  if (
+    stage1 &&
+    (stagingTestReferenceAt !== undefined ||
+      typeof releaseTimestampIso !== 'string' ||
+      !Number.isFinite(Date.parse(releaseTimestampIso)))
+  )
+    throw new Error('FORMAL_STAGE1_RELEASE_TIMESTAMP_REQUIRED');
+  if (
+    stage1 &&
+    (releaseConfiguration?.formalRewardsEnabled === true ||
+      releaseConfiguration?.formalEarningsEnabled === true ||
+      releaseConfiguration?.productionCutoverApproved === true)
+  )
+    throw new Error('FORMAL_STAGE1_SERVICE_NOT_CONNECTED');
   // New post-release readers are independent from unresolved beta histories.
   // The registration/write gate remains OFF until explicit Staging approval.
   const newReader = createUnregisteredFormalNewReaderOnboarding({
@@ -68,6 +83,30 @@ export function createUnregisteredFormalApplication({
     releaseConfiguration,
     trustedServerAuthorization
   });
+
+  // The Staging RO role is RLS-scoped to one verified Auth identity. A global
+  // registration cohort is not observable through this role and must never
+  // be inferred from a single account. This report is admin-only, self-only.
+  const stagingAdminSummary =
+    stagingTestReferenceAt === undefined
+      ? newReader.getAdminSummary
+      : async (verifiedAdmin) => {
+          const report = await newReader.inspectVerifiedOne(verifiedAdmin);
+          return Object.freeze({
+            status: 'staging_verified_admin_reader_only',
+            scope: 'verified_admin_self_only',
+            readerStatus: report.status,
+            counts: report.counts ?? null,
+            totalRegistered: null,
+            initialized: null,
+            partial: null,
+            referenceAt: stagingTestReferenceAt,
+            referenceMode: 'staging_synthetic_one_reader_proof',
+            readyForPublicRelease: false,
+            legacyPointMigrationUnaffected: true
+          });
+        };
+
   const earningSourceReader = createFormalCanonicalSourceReader({
     postgresClient: pool
   });
@@ -91,7 +130,7 @@ export function createUnregisteredFormalApplication({
   // Formal read/comment earnings reuse the already implemented durable runner.
   // Its own launch gates remain disabled unless a future trusted host approves.
   const earnings =
-    stagingTestReferenceAt !== undefined
+    stagingTestReferenceAt !== undefined || stage1
       ? Object.freeze({
           enqueueCommittedEvent: async () => ({
             status: 'formal_worker_disabled'
@@ -114,7 +153,7 @@ export function createUnregisteredFormalApplication({
   // Normal formal mode is still disabled until two independent review flags
   // and the trusted-server cutover gate are approved by a future host.
   const maintenance =
-    stagingTestReferenceAt !== undefined
+    stagingTestReferenceAt !== undefined || stage1
       ? Object.freeze({
           inspectConnectionReadiness: async () => ({
             status: 'formal_maintenance_disabled'
@@ -132,8 +171,12 @@ export function createUnregisteredFormalApplication({
 
   // Read Level from scout_level_state and XP ledger; reconcile wallet to the
   // existing canonical Point ledger. No second source of truth is introduced.
+  // Stage 1 uses the future atomic Auth hook, never the old manual initializer.
+  const initializeNewReader = stage1
+    ? async () => ({ status: 'new_reader_initialization_disabled' })
+    : newReader.initializeOne;
   const usage = createUnregisteredFormalPostgresRewardHost({
-    initializeNewReader: newReader.initializeOne,
+    initializeNewReader,
     inspectNewReader:
       stagingTestReferenceAt !== undefined
         ? newReader.inspectVerifiedOne
@@ -145,13 +188,11 @@ export function createUnregisteredFormalApplication({
     getAdminSettlementRecovery: settlementRecovery.inspect,
     getAdminMaintenanceReadiness: maintenance.inspectConnectionReadiness,
     // A single verified Auth user cannot prove cohort totals.
-    getNewReaderSummary:
-      stagingTestReferenceAt === undefined
-        ? newReader.getAdminSummary
-        : undefined,
+    getNewReaderSummary: stagingAdminSummary,
     pool,
     supabase,
     unitVerification,
+    ...(stage1 ? { stage1ReleaseAt: releaseTimestampIso } : {}),
     now,
     releaseConfiguration,
     trustedServerAuthorization,
@@ -165,7 +206,7 @@ export function createUnregisteredFormalApplication({
     verifyAiRefund
   });
   const opening =
-    stagingTestReferenceAt !== undefined
+    stagingTestReferenceAt !== undefined || stage1
       ? Object.freeze({
           inspect: async () => ({
             status: 'beta_opening_unavailable_in_staging_proof'
@@ -204,11 +245,8 @@ export function createUnregisteredFormalApplication({
       stagingTestReferenceAt !== undefined
         ? newReader.inspectVerifiedOne
         : newReader.inspectOne,
-    getNewReaderSummary:
-      stagingTestReferenceAt === undefined
-        ? newReader.getAdminSummary
-        : undefined,
-    initializeNewReader: newReader.initializeOne,
+    getNewReaderSummary: stagingAdminSummary,
+    initializeNewReader,
     inspectNewReader:
       stagingTestReferenceAt !== undefined
         ? newReader.inspectVerifiedOne
