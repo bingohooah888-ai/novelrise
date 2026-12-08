@@ -89,3 +89,10 @@ test('shared NOVELIGHT theme still covers admin pages', () => {
 test('login redirect allowlist permits the private admin page', () => {
   assert.match(authReaderContext, /'\/admin\.html'/);
 });
+
+test('HOME shows actual aggregate timestamp and refuses a missing current row', () => {
+  assert.match(adminHtml, /data\.today\.updated_at/);
+  assert.match(adminHtml, /timeZone:'Asia\/Tokyo'/);
+  assert.match(adminApi, /dailyMetricsRefreshFrom\(data, today\)/);
+  assert.match(adminApi, /if \(!todayRow\) throw new Error/);
+});

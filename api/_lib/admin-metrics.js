@@ -137,3 +137,25 @@ export function buildAdminAlerts({
 
   return alerts;
 }
+
+export function dailyMetricsRefreshFrom(rows, today, now = Date.now()) {
+  const latest = rows?.[0];
+  if (!latest) return '2026-08-23';
+  // Include the last stored day: it may have been sampled before midnight JST.
+  if (latest.metric_date < today) return latest.metric_date;
+  const previous = new Date(Date.parse(today + 'T00:00:00Z') - 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const yesterday = rows.find((row) => row.metric_date === previous);
+  const midnight = Date.parse(today + 'T00:00:00+09:00');
+  const finalizedAt = Date.parse(yesterday?.updated_at);
+  if (
+    previous >= '2026-08-23' &&
+    (!Number.isFinite(finalizedAt) || finalizedAt < midnight)
+  )
+    return previous;
+  const updatedAt = Date.parse(latest.updated_at);
+  return !Number.isFinite(updatedAt) || now - updatedAt > 15 * 60 * 1000
+    ? today
+    : null;
+}
