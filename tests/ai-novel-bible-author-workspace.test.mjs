@@ -287,6 +287,63 @@ test('story index groups foreshadowing, timeline and events without inventing st
   assert.match(target.textContent, /参照エピソードID：901/);
 });
 
+test('story index filters missing references and pending records independently', () => {
+  const payload = fixture();
+  payload.facts[0].suggestions[0].sourceEpisodeId = 900;
+  payload.facts[0].suggestions.push({
+    payload: { summary: '出典なしの候補', evidence: '' }
+  });
+  payload.facts[1].confirmed[0].sourceEpisodeId = 100;
+  const before = JSON.stringify(payload);
+  const index = storyIndex(payload);
+  assert.equal(index.foreshadowing[0].referenceMissing, false);
+  assert.equal(index.foreshadowing[0].missingReferenceCount, 1);
+  const target = new FakeElement('div', doc);
+  assert.equal(render({ target, payload }), true);
+  const story = nodes(target, 'aside').find(
+    (item) => item.className === 'novelight-ai-workspace-story-index'
+  );
+  const filter = nodes(story, 'select').find(
+    (item) => item.attributes['aria-label'] === '伏線と出来事の確認状態'
+  );
+  filter.value = 'missing';
+  filter.listeners.get('change')();
+  assert.match(story.textContent, /伏線「青い鍵」/);
+  assert.match(story.textContent, /参照元未登録：1件/);
+  assert.doesNotMatch(story.textContent, /出来事「出発」/);
+  filter.value = 'confirmed';
+  filter.listeners.get('change')();
+  assert.match(story.textContent, /出来事「出発」/);
+  assert.doesNotMatch(story.textContent, /伏線「青い鍵」/);
+  filter.value = 'pending';
+  filter.listeners.get('change')();
+  assert.match(story.textContent, /伏線「青い鍵」/);
+  assert.doesNotMatch(story.textContent, /出来事「出発」/);
+  assert.equal(JSON.stringify(payload), before);
+});
+
+test('last reference order uses episode ordinals rather than IDs', () => {
+  const items = [
+    { key: 'a', kind: 'event', lastEpisodeNumber: 2 },
+    { key: 'b', kind: 'event', lastEpisodeNumber: null },
+    { key: 'c', kind: 'event', lastEpisodeNumber: 9 }
+  ];
+  const ordered = sortStoryEntries(items, 'last-episode-number');
+  const oldest = sortStoryEntries(items, 'oldest-last-reference');
+  assert.deepEqual(
+    oldest.map((item) => item.key),
+    ['a', 'c', 'b']
+  );
+  assert.deepEqual(
+    ordered.map((item) => item.key),
+    ['c', 'a', 'b']
+  );
+  assert.deepEqual(
+    items.map((item) => item.key),
+    ['a', 'b', 'c']
+  );
+});
+
 test('matching exact headings only suggests possible cross-category links', () => {
   const payload = fixture();
   payload.facts.push({
@@ -535,7 +592,25 @@ test('private chapter navigation joins real episode ordinals and offers focus ac
   assert.match(target.textContent, /第一章／第7話（エピソードID：100）/);
   assert.match(target.textContent, /物語内の時系列順ではありません/);
   const order = nodes(target, 'select')[2];
-  assert.equal(order.children.length, 3);
+  assert.deepEqual(
+    order.children.map((option) => option.value),
+    [
+      'heading',
+      'source-id',
+      'episode-number',
+      'last-episode-number',
+      'oldest-last-reference'
+    ]
+  );
+  assert.match(target.textContent, /最後の参照話数：第2話/);
+  assert.match(target.textContent, /最後の参照話数：第7話/);
+  assert.match(target.textContent, /最初の参照話数：第2話/);
+  assert.match(
+    target.textContent,
+    /参照話数：1件（回収・経過話数の判定ではありません）/
+  );
+  order.value = 'oldest-last-reference';
+  order.listeners.get('change')();
   order.value = 'episode-number';
   order.listeners.get('change')();
   const focus = nodes(target, 'button').find(
@@ -873,6 +948,97 @@ test('character dossiers combine exact registry names, aliases and author notes'
   const visible = nodes(target, 'article').filter((item) => !item.hidden);
   assert.equal(visible.length, 4);
   assert.match(target.textContent, /絞り込み結果：4件/);
+  assert.equal(JSON.stringify(payload), before);
+});
+
+test('shared aliases never assign a record to two character profiles', () => {
+  const payload = fixture();
+  payload.characters.push({
+    name: '蒼',
+    aliases: ['青い鍵の持ち主']
+  });
+  payload.characters[0].aliases.push('青い鍵の持ち主');
+  payload.notes.push({
+    type: 'character',
+    title: '青い鍵の持ち主',
+    body: '未分類の人物ノート'
+  });
+  payload.facts.push(
+    {
+      kind: 'character',
+      key: '凛',
+      confirmed: [{ payload: { summary: '一人称は私', evidence: '' } }],
+      suggestions: []
+    },
+    {
+      kind: 'character',
+      key: '青い鍵の持ち主',
+      confirmed: [],
+      suggestions: [
+        { payload: { summary: '鍵を持っていた', evidence: '手に鍵' } }
+      ]
+    }
+  );
+  const before = JSON.stringify(payload);
+  const target = new FakeElement('div', doc);
+  assert.equal(render({ target, payload }), true);
+  const profiles = nodes(target, 'div').find(
+    (item) => item.className === 'novelight-ai-workspace-character-profiles'
+  );
+  const profileText = profiles.textContent;
+  assert.match(profileText, /凛／作者確定 1件・AI未確定 0件/);
+  assert.match(profileText, /蒼／作者確定 0件・AI未確定 0件/);
+  assert.match(profileText, /人物を一意に特定できない設定（1項目）/);
+  assert.doesNotMatch(profileText, /鍵を持っていた/);
+  assert.doesNotMatch(
+    profileText,
+    /作者の創作ノート（非公開）：青い鍵の持ち主/
+  );
+  const choose = nodes(profiles, 'button').find(
+    (item) => item.className === 'novelight-ai-workspace-character-focus'
+  );
+  choose.listeners.get('click')();
+  const visible = () => nodes(target, 'article').filter((item) => !item.hidden);
+  const hasKey = (item) => item.textContent.includes('鍵を持っていた');
+  assert.equal(visible().some(hasKey), false);
+  const jump = nodes(profiles, 'button').find(
+    (item) =>
+      item.className === 'novelight-ai-workspace-character-unmatched-focus'
+  );
+  jump.listeners.get('click')();
+  assert.equal(visible().some(hasKey), true);
+  assert.equal(JSON.stringify(payload), before);
+});
+
+test('unclassified character notes remain discoverable without a registry', () => {
+  const payload = fixture();
+  payload.characters = [];
+  payload.notes.push({
+    type: 'character',
+    title: '仮の人物',
+    body: '未登録人物の設定'
+  });
+  payload.facts.push({
+    kind: 'character',
+    key: '仮の人物',
+    confirmed: [{ payload: { summary: '人物設定', evidence: '' } }],
+    suggestions: []
+  });
+  const before = JSON.stringify(payload);
+  const target = new FakeElement('div', doc);
+  assert.equal(render({ target, payload }), true);
+  const profiles = nodes(target, 'div').find(
+    (item) => item.className === 'novelight-ai-workspace-character-profiles'
+  );
+  assert.match(profiles.textContent, /人物未分類の創作ノート（1件）/);
+  assert.match(profiles.textContent, /見出しが一致しない設定（1項目）/);
+  const button = nodes(profiles, 'button').find(
+    (item) => item.className === 'novelight-ai-workspace-character-note-focus'
+  );
+  button.listeners.get('click')();
+  const visible = nodes(target, 'article').filter((item) => !item.hidden);
+  assert.equal(visible.length, 2);
+  assert.ok(visible.some((item) => item.textContent.includes('未登録人物')));
   assert.equal(JSON.stringify(payload), before);
 });
 
@@ -1540,8 +1706,10 @@ test('save conflicts and late responses never report a persisted confirmation', 
     (node) => node.className === 'novelight-ai-workspace-reviewed-button'
   );
   await button.listeners.get('click')();
-  assert.match(target.textContent, /保存に失敗しました/);
-  assert.match(target.textContent, /保存済みの確認済み：0\/1件/);
+  assert.match(target.textContent, /保存結果を確認できませんでした/);
+  assert.match(target.textContent, /最後に確認できた確認済み：0\/1件/);
+  assert.match(target.textContent, /画面を再読み込み/);
+  assert.equal(button.disabled, true);
   let resolveWrite;
   const late = new Promise((resolve) => {
     resolveWrite = resolve;

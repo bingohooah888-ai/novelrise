@@ -68,3 +68,105 @@ test('insights reuse authenticated output without a new data surface', () => {
     /\.rpc\(|\.from\(|URLSearchParams|p_user_id|user_id/u
   );
 });
+
+test('retention comparison uses one cohort and percentage points', () => {
+  const row = {
+    current_first_episode_reads_10s: '100',
+    current_continued_to_episode_2: '40',
+    previous_first_episode_reads_10s: 100,
+    previous_continued_to_episode_2: 55
+  };
+  const before = JSON.stringify(row);
+  const comparison = insights.buildRetentionComparison(row);
+  assert.equal(comparison.current.rate, 40);
+  assert.equal(comparison.current.notYet, 60);
+  assert.equal(comparison.difference.toFixed(1), '-15.0');
+  const text = insights.retentionComparisonText(row, 30);
+  assert.match(text, /直近30日/u);
+  assert.match(text, /直前30日/u);
+  assert.match(text, /-15\.0ポイント/u);
+  assert.match(text, /離脱確定ではありません/u);
+  assert.equal(JSON.stringify(row), before);
+});
+
+test('retention never converts invalid or insufficient samples into loss rates', () => {
+  const row = {
+    current_first_episode_reads_10s: 49,
+    current_continued_to_episode_2: 20,
+    previous_first_episode_reads_10s: 100,
+    previous_continued_to_episode_2: 50
+  };
+  const comparison = insights.buildRetentionComparison(row);
+  assert.equal(comparison.current.rate, null);
+  assert.equal(comparison.difference, null);
+  assert.equal(insights.buildRetentionComparison(null), null);
+  for (const value of [null, '', -1, 50, 1.5, true]) {
+    const invalid = { ...row, current_continued_to_episode_2: value };
+    assert.equal(insights.buildRetentionComparison(invalid), null);
+  }
+  const text = insights.retentionComparisonText(row, 7);
+  assert.match(text, /データ蓄積中/u);
+  assert.match(text, /十分な比較データがありません/u);
+});
+
+test('per-work hints use existing plan-authorized counts only', () => {
+  const row = {
+    first_episode_reads_10s: 80,
+    continued_to_episode_2: 60
+  };
+  assert.match(insights.workRetentionText(row), /75\.0%/u);
+  assert.match(insights.workRetentionText(row), /20件/u);
+  assert.match(insights.workRetentionText({}), /取得できません/u);
+  assert.match(analyticsRuntime, /if \(plan === 'free'\) renderFreeScope\(\)/u);
+  assert.match(analyticsRuntime, /workRetentionText\(row\)/u);
+  assert.match(analyticsRuntime, /renderRetentionComparison\(null, days\)/u);
+  assert.match(source, /差は作品の改善・悪化を証明しません/u);
+});
+
+test('upstream comparisons use aggregate ratios and percentage points', () => {
+  const row = {
+    current_impressions: 200,
+    current_detail_opens: 100,
+    current_first_episode_reads_10s: 60,
+    previous_impressions: 200,
+    previous_detail_opens: 80,
+    previous_first_episode_reads_10s: 60
+  };
+  const before = JSON.stringify(row);
+  const text = insights.conversionPeriodText(row, 30);
+  assert.match(text, /50\.0%／直前30日 40\.0%（差 \+10\.0ポイント）/u);
+  assert.match(text, /60\.0%／直前30日 75\.0%（差 -15\.0ポイント）/u);
+  assert.equal(JSON.stringify(row), before);
+});
+
+test('upstream comparisons suppress invalid or small counts independently', () => {
+  const row = {
+    current_impressions: 200,
+    current_detail_opens: 100,
+    current_first_episode_reads_10s: 101,
+    previous_impressions: 49,
+    previous_detail_opens: 40,
+    previous_first_episode_reads_10s: 20
+  };
+  const text = insights.conversionPeriodText(row, 7);
+  assert.equal(text.match(/十分な比較データ/g).length, 2);
+  assert.doesNotMatch(text, /%/u);
+  assert.match(insights.conversionPeriodText(null, 7), /取得できません/u);
+  assert.match(insights.conversionPeriodText(row, 1), /取得できません/u);
+});
+
+test('comparison reports preserve aggregate semantics', () => {
+  const row = {
+    current_first_episode_reads_10s: 100,
+    current_continued_to_episode_2: 40,
+    previous_first_episode_reads_10s: 100,
+    previous_continued_to_episode_2: 55
+  };
+  const before = JSON.stringify(row);
+  const report = insights.buildComparisonReport(row, 30);
+  assert.match(report, /-15\.0ポイント/u);
+  assert.match(report, /改善・悪化を証明するものではありません/u);
+  assert.equal(insights.buildComparisonReport(null, 30), '');
+  assert.equal(insights.buildComparisonReport(row, 1), '');
+  assert.equal(JSON.stringify(row), before);
+});

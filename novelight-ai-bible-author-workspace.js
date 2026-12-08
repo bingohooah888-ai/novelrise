@@ -189,6 +189,9 @@
           sourceEpisodeIds,
           // A missing source ID is not proof that a fictional event has no origin.
           referenceMissing: records.length > 0 && sourceEpisodeIds.length === 0,
+          missingReferenceCount: records.filter(
+            (record) => record.sourceEpisodeId == null
+          ).length,
           titleMatch: false
         };
       });
@@ -240,7 +243,8 @@
         result.push({
           ...entry,
           references: match.references,
-          firstEpisodeNumber: match.firstEpisodeNumber
+          firstEpisodeNumber: match.firstEpisodeNumber,
+          lastEpisodeNumber: match.references.at(-1)?.episodeNumber ?? null
         });
       }
       return result;
@@ -255,6 +259,16 @@
       if (sortBy === 'episode-number') {
         const aNumber = a.firstEpisodeNumber ?? Number.POSITIVE_INFINITY;
         const bNumber = b.firstEpisodeNumber ?? Number.POSITIVE_INFINITY;
+        if (aNumber !== bNumber) return aNumber - bNumber;
+      }
+      if (sortBy === 'last-episode-number') {
+        const aNumber = a.lastEpisodeNumber ?? Number.NEGATIVE_INFINITY;
+        const bNumber = b.lastEpisodeNumber ?? Number.NEGATIVE_INFINITY;
+        if (aNumber !== bNumber) return bNumber - aNumber;
+      }
+      if (sortBy === 'oldest-last-reference') {
+        const aNumber = a.lastEpisodeNumber ?? Number.POSITIVE_INFINITY;
+        const bNumber = b.lastEpisodeNumber ?? Number.POSITIVE_INFINITY;
         if (aNumber !== bNumber) return aNumber - bNumber;
       }
       if (sortBy === 'source-id') {
@@ -316,6 +330,32 @@
       revision: snapshot.revision,
       reviewedIds: snapshot.reviewedIds.filter((id) => visible.has(id))
     };
+  }
+
+  // An exact heading may identify at most one registry entry. Duplicate
+  // aliases within one entry do not make that entry ambiguous.
+  function characterNameIndex(characters, normalizeName) {
+    const namesByCharacter = characters.map(
+      (character) =>
+        new Set(
+          [character.name, ...(character.aliases ?? [])]
+            .map(normalizeName)
+            .filter(Boolean)
+        )
+    );
+    const counts = new Map();
+    for (const names of namesByCharacter) {
+      for (const name of names) {
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    const sharedNames = new Set(
+      [...counts].filter(([, count]) => count > 1).map(([name]) => name)
+    );
+    for (const names of namesByCharacter) {
+      for (const name of sharedNames) names.delete(name);
+    }
+    return { namesByCharacter, sharedNames };
   }
 
   // A deterministic checklist, not semantic contradiction detection.
@@ -581,6 +621,7 @@
     let reviewedIds = new Set(snapshot?.reviewedIds ?? []);
     let revision = snapshot?.revision ?? 0;
     let saving = false;
+    let saveUncertain = false;
     const reviewButtons = [];
     const isCurrentView = () => !target.hidden && target.children?.[0] === wrap;
 
@@ -589,7 +630,9 @@
         reviewedIds.has(item.id)
       ).length;
       reviewedProgress.textContent = snapshot
-        ? '保存済みの確認済み：' +
+        ? (saveUncertain
+            ? '最後に確認できた確認済み：'
+            : '保存済みの確認済み：') +
           reviewedCount +
           '/' +
           review.checks.length +
@@ -601,7 +644,7 @@
           '件（保存されません）';
       for (const { button, id } of reviewButtons) {
         const reviewed = reviewedIds.has(id);
-        button.disabled = saving;
+        button.disabled = saving || saveUncertain;
         button.setAttribute('aria-pressed', String(reviewed));
         button.textContent = snapshot
           ? reviewed
@@ -624,7 +667,7 @@
       reviewedButton.type = 'button';
       reviewButtons.push({ button: reviewedButton, id: item.id });
       reviewedButton.addEventListener('click', async () => {
-        if (saving) return;
+        if (saving || saveUncertain) return;
         const next = new Set(reviewedIds);
         if (next.has(item.id)) next.delete(item.id);
         else next.add(item.id);
@@ -663,8 +706,11 @@
           saveStatus.textContent = '確認状態を保存しました。';
         } catch {
           if (isCurrentView()) {
+            // A lost receipt may follow a committed write. Do not assert
+            // that the server is unchanged or retry a potentially stale CAS.
+            saveUncertain = true;
             saveStatus.textContent =
-              '保存に失敗しました。変更は反映していません。';
+              '保存結果を確認できませんでした。画面を再読み込みして保存状態を確認してください。';
           }
         } finally {
           saving = false;
@@ -750,12 +796,12 @@
     // Reuse the existing character registry as the only profile identity source.
     // A matching heading is a display aid, not AI identity recognition.
     const normalizeName = (value) => value.trim().toLocaleLowerCase('ja-JP');
+    const { namesByCharacter, sharedNames } = characterNameIndex(
+      payload.characters,
+      normalizeName
+    );
     const characterProfiles = payload.characters.map((character, index) => {
-      const names = new Set(
-        [character.name, ...(character.aliases ?? [])]
-          .map(normalizeName)
-          .filter(Boolean)
-      );
+      const names = namesByCharacter[index];
       const facts = payload.facts.filter(
         (group) =>
           group.kind === 'character' && names.has(normalizeName(group.key))
@@ -797,7 +843,18 @@
         sourceIds
       };
     });
-    if (characterProfiles.length) {
+    const matched = new Set(
+      characterProfiles.flatMap((profile) => [...profile.names])
+    );
+    const unmatched = payload.facts.filter(
+      (group) =>
+        group.kind === 'character' && !matched.has(normalizeName(group.key))
+    );
+    const unmatchedNotes = payload.notes.filter(
+      (note) =>
+        note.type === 'character' && !matched.has(normalizeName(note.title))
+    );
+    if (characterProfiles.length || unmatched.length || unmatchedNotes.length) {
       const characterPanel = create(
         'div',
         'novelight-ai-workspace-character-profiles'
@@ -811,6 +868,17 @@
           '既存の人物名・別名と見出しが一致する設定だけを整理します。同一人物の推定や登場頻度の判定はしません。'
         )
       );
+      if (sharedNames.size) {
+        characterPanel.appendChild(
+          create(
+            'p',
+            '',
+            '複数の人物で共有される名称（' +
+              sharedNames.size +
+              '件）は人物別に分類しません。設定一覧・ノートから個別に確認してください。'
+          )
+        );
+      }
       for (const profile of characterProfiles) {
         const detail = create(
           'details',
@@ -913,13 +981,6 @@
         detail.appendChild(choose);
         characterPanel.appendChild(detail);
       }
-      const matched = new Set(
-        characterProfiles.flatMap((profile) => [...profile.names])
-      );
-      const unmatched = payload.facts.filter(
-        (group) =>
-          group.kind === 'character' && !matched.has(normalizeName(group.key))
-      );
       if (unmatched.length) {
         const missing = create(
           'details',
@@ -929,7 +990,11 @@
           create(
             'summary',
             '',
-            '人物名・別名と見出しが一致しない設定（' +
+            (unmatched.some((group) =>
+              sharedNames.has(normalizeName(group.key))
+            )
+              ? '人物を一意に特定できない設定（'
+              : '人物名・別名と見出しが一致しない設定（') +
               unmatched.length +
               '項目）'
           )
@@ -938,7 +1003,7 @@
           create(
             'p',
             '',
-            '設定が誤りとは限りません。名称の表記が一致しないため人物別には分類していません。'
+            '設定が誤りとは限りません。名称が一致しない場合や複数の人物に一致する場合は、人物別には分類していません。'
           )
         );
         for (const group of unmatched) {
@@ -960,6 +1025,45 @@
           missing.appendChild(button);
         }
         characterPanel.appendChild(missing);
+      }
+      if (unmatchedNotes.length) {
+        const missingNotes = create(
+          'details',
+          'novelight-ai-workspace-character-unmatched-notes'
+        );
+        missingNotes.appendChild(
+          create(
+            'summary',
+            '',
+            '人物未分類の創作ノート（' + unmatchedNotes.length + '件）'
+          )
+        );
+        missingNotes.appendChild(
+          create(
+            'p',
+            '',
+            '人物を一意に特定できないノートです。登録内容は変更していません。'
+          )
+        );
+        for (const note of unmatchedNotes) {
+          const button = create(
+            'button',
+            'novelight-ai-workspace-character-note-focus',
+            note.title + ' の情報を検索'
+          );
+          button.type = 'button';
+          button.addEventListener('click', () => {
+            filter.value = note.title;
+            statusFilter.value = 'all';
+            categoryFilter.value = 'characters';
+            if (episodeFilter) episodeFilter.value = 'all';
+            if (chapterFilter) chapterFilter.value = 'all';
+            if (characterFilter) characterFilter.value = 'all';
+            updateFilter();
+          });
+          missingNotes.appendChild(button);
+        }
+        characterPanel.appendChild(missingNotes);
       }
       wrap.appendChild(characterPanel);
     }
@@ -1085,11 +1189,13 @@
       ['heading', '見出し順'],
       ['source-id', '参照エピソードID順（時系列ではありません）']
     ];
-    if (projected)
-      sortOptions.push([
-        'episode-number',
-        '実際の話数順（物語内の時系列ではありません）'
-      ]);
+    if (projected) {
+      sortOptions.push(
+        ['episode-number', '実際の話数順（物語内の時系列ではありません）'],
+        ['last-episode-number', '最後の参照話数が新しい順'],
+        ['oldest-last-reference', '最後の参照話数が古い順（回収判定なし）']
+      );
+    }
     for (const [value, title] of sortOptions) {
       const option = create('option', '', title);
       option.value = value;
@@ -1097,20 +1203,66 @@
     }
     storyOrder.value = 'heading';
     storyPanel.appendChild(storyOrder);
+    const storyFilter = create('select', 'novelight-ai-workspace-order');
+    storyFilter.setAttribute('aria-label', '伏線と出来事の確認状態');
+    for (const [value, title] of [
+      ['all', 'すべての伏線・出来事'],
+      ['pending', 'AI未確定候補あり'],
+      ['confirmed', '作者確定記録あり'],
+      ['missing', '参照元未登録の記録あり'],
+      ['matching', '同じ見出しの別区分あり']
+    ]) {
+      const option = create('option', '', title);
+      option.value = value;
+      storyFilter.appendChild(option);
+    }
+    storyFilter.value = 'all';
+    storyPanel.appendChild(storyFilter);
+    const matchesStoryFilter = (entry) => {
+      switch (storyFilter.value) {
+        case 'pending':
+          return entry.candidateCount > 0;
+        case 'confirmed':
+          return entry.confirmedCount > 0;
+        case 'missing':
+          return entry.missingReferenceCount > 0;
+        case 'matching':
+          return entry.titleMatch;
+        default:
+          return true;
+      }
+    };
     const indexRows = create('div', 'novelight-ai-workspace-story-rows');
     storyPanel.appendChild(indexRows);
     function redrawStoryIndex() {
       indexRows.textContent = '';
-      for (const [title, rows] of [
+      for (const [title, entries] of [
         ['伏線', story.foreshadowing],
         ['出来事・時系列', story.events]
       ]) {
+        const rows = entries.filter(matchesStoryFilter);
         const container = create('div', 'novelight-ai-workspace-story-group');
         container.appendChild(
-          create('h4', '', title + '（' + rows.length + '項目）')
+          create(
+            'h4',
+            '',
+            title +
+              '（' +
+              rows.length +
+              (storyFilter.value === 'all' ? '' : '/' + entries.length) +
+              '項目）'
+          )
         );
         if (!rows.length) {
-          container.appendChild(create('p', '', '登録情報はありません。'));
+          container.appendChild(
+            create(
+              'p',
+              '',
+              storyFilter.value === 'all'
+                ? '登録情報はありません。'
+                : '条件に一致する登録情報はありません。'
+            )
+          );
         }
         for (const entry of sortStoryEntries(rows, storyOrder.value)) {
           const row = create('p', 'novelight-ai-workspace-story-row');
@@ -1149,6 +1301,19 @@
             entry.candidateCount +
             '件' +
             references +
+            (projected && entry.lastEpisodeNumber != null
+              ? '／最後の参照話数：第' + entry.lastEpisodeNumber + '話'
+              : '') +
+            (projected && entry.firstEpisodeNumber != null
+              ? '／最初の参照話数：第' +
+                entry.firstEpisodeNumber +
+                '話／参照話数：' +
+                entry.references.length +
+                '件（回収・経過話数の判定ではありません）'
+              : '') +
+            (entry.missingReferenceCount
+              ? '／参照元未登録：' + entry.missingReferenceCount + '件'
+              : '') +
             (entry.titleMatch
               ? '／同じ見出しの別区分あり（関連性は未判定）'
               : '');
@@ -1181,6 +1346,7 @@
       }
     }
     storyOrder.addEventListener('change', redrawStoryIndex);
+    storyFilter.addEventListener('change', redrawStoryIndex);
     redrawStoryIndex();
     wrap.appendChild(storyPanel);
 
