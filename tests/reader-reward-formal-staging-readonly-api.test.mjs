@@ -1000,8 +1000,7 @@ test('P1 proof holds on role, transaction, scope, RLS, missing fixture or leakag
       (key) => (row) => ({ ...row, [key]: false })
     ),
     (row) => ({ ...row, level_rows: '0' }),
-    (row, scope) =>
-      scope === P1_OTHER ? { ...row, wallet_rows: '1' } : row
+    (row, scope) => (scope === P1_OTHER ? { ...row, wallet_rows: '1' } : row)
   ];
   for (const mutate of failures) {
     const { handler } = p1Fixture({ mutate });
