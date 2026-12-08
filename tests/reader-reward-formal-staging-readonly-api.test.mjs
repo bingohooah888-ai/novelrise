@@ -855,20 +855,20 @@ test('only scoped Staging reader GET adds fixed failure header', async () => {
   });
 });
 
-const P1_ADMIN = '2e8848b5-c92a-4d67-9f9f-fbfc76854f5e';
-const P1_FIXTURE = '8b5d06e7-24f1-4f47-ba57-d90722da7e94';
-const P1_OTHER = '12db7796-1c3b-46db-8964-500dd4d84d44';
-const P1_ENV = {
+const P2_ADMIN = '2e8848b5-c92a-4d67-9f9f-fbfc76854f5e';
+const P2_FIXTURE = '35a08993-05ff-4626-b88e-dd23ac4322ad';
+const P2_OTHER = '8b5d06e7-24f1-4f47-ba57-d90722da7e94';
+const P2_ENV = {
   ...ACTIVE,
-  NOVELIGHT_ADMIN_USER_IDS: P1_ADMIN,
+  NOVELIGHT_ADMIN_USER_IDS: P2_ADMIN,
   VERCEL_GIT_COMMIT_REF:
     'feature/scout-formal-qualified-earnings-offline-20261116'
 };
-const P1_VIEW = 'rls_isolation_proof';
+const P2_VIEW = 'point_xp_rls_proof';
 
-function p1Fixture({
-  env = P1_ENV,
-  user = P1_ADMIN,
+function p2Fixture({
+  env = P2_ENV,
+  user = P2_ADMIN,
   mutate = (row) => row
 } = {}) {
   const calls = [];
@@ -876,7 +876,7 @@ function p1Fixture({
     async withVerifiedReaderQuery(scope, run) {
       return run(async (sql, args) => {
         calls.push({ scope, sql, args });
-        const count = scope === P1_FIXTURE ? '1' : '0';
+        const own = scope === P2_FIXTURE;
         return {
           rows: [
             mutate(
@@ -886,10 +886,8 @@ function p1Fixture({
                 reader_scope: scope,
                 point_rls: true,
                 xp_rls: true,
-                level_rls: true,
-                wallet_rls: true,
-                level_rows: count,
-                wallet_rows: count
+                point_rows: own ? '3' : '0',
+                xp_rows: own ? '2' : '0'
               },
               scope
             )
@@ -912,68 +910,69 @@ function p1Fixture({
   return { handler, calls };
 }
 
-test('P1 fixed RLS proof compares the same fixture and SQL under isolated scopes', async () => {
-  const { handler, calls } = p1Fixture();
+test('P2 fixed RLS proof compares the same fixture and SQL under isolated scopes', async () => {
+  const { handler, calls } = p2Fixture();
   const res = response();
-  await handler(request(P1_VIEW), res);
+  await handler(request(P2_VIEW), res);
   assert.equal(res.code, 200);
-  assert.equal(res.body.status, 'p1_rls_isolation_verified');
-  assert.deepEqual(res.body.positiveControl, { level: 1, wallet: 1 });
-  assert.deepEqual(res.body.negativeControl, { level: 0, wallet: 0 });
-  assert.equal(res.body.pointXpDataIsolationProven, false);
+  assert.equal(res.body.status, 'p2_point_xp_rls_isolation_verified');
+  assert.deepEqual(res.body.positiveControl, { point: 3, xp: 2 });
+  assert.deepEqual(res.body.negativeControl, { point: 0, xp: 0 });
+  assert.equal(res.body.pointXpDataIsolationProven, true);
   assert.equal(res.body.readyForPublicRelease, false);
   assert.deepEqual(
     calls.map((call) => call.scope),
-    [P1_FIXTURE, P1_OTHER, P1_FIXTURE]
+    [P2_FIXTURE, P2_OTHER, P2_FIXTURE]
   );
   assert.equal(new Set(calls.map((call) => call.sql)).size, 1);
   for (const call of calls) {
-    assert.deepEqual(call.args, [P1_FIXTURE]);
+    assert.deepEqual(call.args, [P2_FIXTURE]);
     assert.match(call.sql, /^\s*select\s/i);
   }
-  assert.equal(JSON.stringify(res.body).includes(P1_FIXTURE), false);
+  assert.equal(JSON.stringify(res.body).includes(P2_FIXTURE), false);
 });
 
-test('P1 proof refuses unauthorized identity, arbitrary input, writes and environment drift', async () => {
+test('P2 proof refuses unauthorized identity, arbitrary input, writes and environment drift', async () => {
   const cases = [
-    { options: { user: P1_OTHER }, req: request(P1_VIEW), code: 403 },
+    { options: { user: P2_OTHER }, req: request(P2_VIEW), code: 403 },
     {
       options: {
-        user: P1_OTHER,
-        env: { ...P1_ENV, NOVELIGHT_ADMIN_USER_IDS: P1_OTHER }
+        user: P2_OTHER,
+        env: { ...P2_ENV, NOVELIGHT_ADMIN_USER_IDS: P2_OTHER }
       },
-      req: request(P1_VIEW),
+      req: request(P2_VIEW),
       code: 403
     },
-    { req: { ...request(P1_VIEW), headers: {} }, code: 401 },
+    { req: { ...request(P2_VIEW), headers: {} }, code: 401 },
     {
       req: {
-        ...request(P1_VIEW),
+        ...request(P2_VIEW),
         headers: { ...headers, origin: 'https://evil.example' }
       },
       code: 403
     },
-    { req: request(P1_VIEW, 'POST'), code: 405 },
-    { req: request(P1_VIEW, 'GET', { userId: P1_OTHER }), code: 404 },
-    { req: request(P1_VIEW, 'GET', { sql: 'select 1' }), code: 404 },
+    { req: request(P2_VIEW, 'POST'), code: 405 },
+    { req: request('rls_isolation_proof'), code: 404 },
+    { req: request(P2_VIEW, 'GET', { userId: P2_OTHER }), code: 404 },
+    { req: request(P2_VIEW, 'GET', { sql: 'select 1' }), code: 404 },
     {
-      options: { env: { ...P1_ENV, VERCEL_ENV: 'production' } },
-      req: request(P1_VIEW),
+      options: { env: { ...P2_ENV, VERCEL_ENV: 'production' } },
+      req: request(P2_VIEW),
       code: 404
     },
     {
-      options: { env: { ...P1_ENV, VERCEL_GIT_COMMIT_REF: 'other' } },
-      req: request(P1_VIEW),
+      options: { env: { ...P2_ENV, VERCEL_GIT_COMMIT_REF: 'other' } },
+      req: request(P2_VIEW),
       code: 404
     },
     {
-      options: { env: { ...P1_ENV, STAGING_PROJECT_REF: 'other' } },
-      req: request(P1_VIEW),
+      options: { env: { ...P2_ENV, STAGING_PROJECT_REF: 'other' } },
+      req: request(P2_VIEW),
       code: 404
     }
   ];
   for (const item of cases) {
-    const { handler, calls } = p1Fixture(item.options);
+    const { handler, calls } = p2Fixture(item.options);
     const res = response();
     await handler(item.req, res);
     assert.equal(res.code, item.code);
@@ -981,32 +980,35 @@ test('P1 proof refuses unauthorized identity, arbitrary input, writes and enviro
   }
   const reader = createFormalStagingReadOnlyHandler({
     role: 'reader',
-    env: P1_ENV,
+    env: P2_ENV,
     build: () => {
       throw new Error('MUST_NOT_BUILD');
     }
   });
   const res = response();
-  await reader(request(P1_VIEW), res);
+  await reader(request(P2_VIEW), res);
   assert.equal(res.code, 404);
 });
 
-test('P1 proof holds on role, transaction, scope, RLS, missing fixture or leakage', async () => {
+test('P2 proof holds on role, transaction, scope, RLS, missing fixture or leakage', async () => {
   const failures = [
     (row) => ({ ...row, role_ok: false }),
     (row) => ({ ...row, read_only: false }),
-    (row) => ({ ...row, reader_scope: P1_OTHER }),
-    ...['point_rls', 'xp_rls', 'level_rls', 'wallet_rls'].map(
-      (key) => (row) => ({ ...row, [key]: false })
-    ),
-    (row) => ({ ...row, level_rows: '0' }),
-    (row, scope) => (scope === P1_OTHER ? { ...row, wallet_rows: '1' } : row)
+    (row) => ({ ...row, reader_scope: P2_OTHER }),
+    ...['point_rls', 'xp_rls'].map((key) => (row) => ({
+      ...row,
+      [key]: false
+    })),
+    (row) => ({ ...row, point_rows: '0' }),
+    (row) => ({ ...row, xp_rows: '0' }),
+    (row, scope) => (scope === P2_OTHER ? { ...row, point_rows: '1' } : row),
+    (row, scope) => (scope === P2_OTHER ? { ...row, xp_rows: '1' } : row)
   ];
   for (const mutate of failures) {
-    const { handler } = p1Fixture({ mutate });
+    const { handler } = p2Fixture({ mutate });
     const res = response();
-    await handler(request(P1_VIEW), res);
+    await handler(request(P2_VIEW), res);
     assert.equal(res.code, 503);
-    assert.deepEqual(res.body, { ok: false, error: 'P1_RLS_PROOF_HOLD' });
+    assert.deepEqual(res.body, { ok: false, error: 'P2_RLS_PROOF_HOLD' });
   }
 });
