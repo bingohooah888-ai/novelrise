@@ -65,16 +65,25 @@ test('the future Point writer is inside the same XP transaction and never reissu
   assert.match(source, /on conflict\(event_key\) do nothing/i);
   assert.match(source, /drop trigger if exists scout_xp_level_up_points/i);
 });
-test('pending XP replay is explicitly invoked and processes review windows in chronological order', () => {
+test('Stage 1 pending XP replay is bounded and chronological without maintenance', () => {
+  const replay = source.match(
+    /as \$resume_formal\$([\s\S]*?)\$resume_formal\$;/i
+  )?.[1];
+  assert.ok(replay);
   assert.match(source, /resume_pending_scout_xp\(/i);
-  assert.match(source, /order by x.occurred_at,x.id limit p_limit/i);
-  assert.match(source, /review_scout_30_days\(p_user_id,p_as_of\)/i);
-  assert.match(source, /apply_scout_xp\(v_xp.id\)/i);
-  assert.match(source, /p_limit > 100/i);
-  assert.match(source, /'status','more_pending'/i);
-  assert.match(
-    source,
-    /Never close a maintenance window while older unclaimed XP/
+  assert.match(replay, /order by x.occurred_at,x.id limit p_limit/i);
+  assert.match(replay, /apply_scout_xp\(v_xp.id\)/i);
+  assert.match(replay, /p_limit > 100/i);
+  assert.match(replay, /'status','more_pending'/i);
+  assert.match(replay, /'reviews',0/i);
+  assert.doesNotMatch(replay, /review_scout_30_days\s*\(/i);
+  const review = source.match(
+    /as \$maintenance_deferred\$([\s\S]*?)\$maintenance_deferred\$;/i
+  )?.[1];
+  assert.ok(review);
+  assert.equal(
+    review.replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim(),
+    "begin return jsonb_build_object('status','maintenance_deferred'); end"
   );
   assert.doesNotMatch(source, /create\s+extension\s+pg_cron/i);
 });

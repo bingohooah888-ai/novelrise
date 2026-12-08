@@ -1,4 +1,6 @@
--- SCOUT Stage 1 consolidated REVIEW ONLY. NOT A MIGRATION. DO NOT APPLY.
+-- SCOUT Stage 1 consolidated REVIEW ONLY: DRAFT, DO NOT APPLY to Staging beta or Production.
+-- This file is deliberately outside supabase/migrations.
+-- Requires a separately approved formal release cutover.
 -- Pinned PR #2935 HEAD 5cdf0d0c1ac4a33c95eec759efb586ed99f68cd6.
 -- Existing historical Point and XP rows remain unchanged; the old Point unit is unverified.
 -- S1-S6, O1-O4, T1-T7 are isolated component/integration evidence, not a release approval.
