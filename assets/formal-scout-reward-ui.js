@@ -210,6 +210,8 @@
     return Object.freeze({
       verified,
       formalEnabled: verified && s.formalEnabled === true,
+      stage1: verified && s.formalEnabled === true && s.stage1SplitAssets === true,
+      maintenanceDeferred: verified && account.maintenanceDeferred === true,
       level: verified ? level : null,
       rank: verified ? rankAtLevel(level) : null,
       progress:
@@ -421,14 +423,16 @@
           s.rank === null ? 'サーバー確認待ち' : '10 Levelごとの正式Rank'
         ),
         metric(
-          '利用可能',
+          s.stage1 ? '正式獲得残高' : '利用可能',
           s.available === null ? '—' : number(s.available) + ' pt',
           s.available === null
             ? '確定残高のみ表示'
-            : '約 ' + yen(s.available) + ' 円相当'
+            : s.stage1
+              ? '旧Pointは別履歴で保全・利用機能は未提供'
+              : '約 ' + yen(s.available) + ' 円相当'
         ),
         metric(
-          '外部交換対象',
+          s.stage1 ? '将来の交換対象候補' : '外部交換対象',
           s.exchangeEligible === null
             ? '—'
             : number(s.exchangeEligible) + ' pt',
@@ -459,7 +463,9 @@
       const levelNote = el(
         'p',
         'rr-progress-meta',
-        '30日間の確定XP：' +
+        s.maintenanceDeferred
+          ? '30日レビューは未提供です。XP獲得とレベル進行は継続します。'
+          : '30日間の確定XP：' +
           (s.earned30 === null ? '—' : number(s.earned30)) +
           ' / ' +
           MAINTENANCE_XP +
@@ -469,7 +475,9 @@
           s.nextMaintenance
       );
       metrics.append(levelNote);
-      notice.textContent = s.formalEnabled
+      notice.textContent = s.stage1
+        ? '正式報酬の獲得段階です。コメント報酬・30日レビュー・ギフト交換・AI利用は未提供です。'
+        : s.formalEnabled
         ? '正式版の利用条件を確認してからお申し込みください。'
         : '現在は正式版の準備中です。Pointの交換・AI直接利用はまだできません。';
     }
@@ -505,7 +513,9 @@
         el(
           'p',
           'rr-muted',
-          '正式版の予定レートです。Pointが付くのはサーバーが適格と確認した読書・コメントのみ。閲覧だけでは付与されません。'
+          latest.stage1
+            ? '適格読書の報酬レートです。コメント報酬はまだ提供していません。'
+            : '正式版の予定レートです。Pointが付くのはサーバーが適格と確認した読書・コメントのみ。閲覧だけでは付与されません。'
         )
       );
       const guide = quoteFormalRewardGuide(latest.level);
@@ -576,12 +586,16 @@
         el(
           'p',
           'rr-muted',
-          '適格コメントは1件20 pt、月50件まで（審査・読書記録などの条件あり）。有効読書・コメントの実際の付与可否はサーバー側で判定します。'
+          latest.stage1
+            ? 'コメント報酬は後日提供予定です。現在の付与対象ではありません。'
+            : '適格コメントは1件20 pt、月50件まで（審査・読書記録などの条件あり）。有効読書・コメントの実際の付与可否はサーバー側で判定します。'
         ),
         el(
           'p',
           'rr-warning',
-          '正式報酬は公開OFFです。この案内は計算上の目安であり、Pointの付与・予約・交換・AI利用を開始しません。'
+          latest.stage1 && latest.formalEnabled
+            ? 'ギフト交換・AI利用は未提供です。'
+            : '正式報酬は公開OFFです。この案内は計算上の目安であり、Pointの付与・予約・交換・AI利用を開始しません。'
         )
       );
     }
@@ -598,7 +612,8 @@
         ['all', 'すべて'],
         ['earned', '獲得'],
         ['spending', '利用・返却'],
-        ['review', '保留・取消']
+        ['review', '保留・取消'],
+        ...(latest.stage1 ? [['legacy', '旧・未統合Point']] : [])
       ];
       const filterBar = el('div', 'rr-history-filters');
       filterBar.setAttribute('aria-label', 'Point履歴の種類');
@@ -618,6 +633,9 @@
         (item) => item && Number.isSafeInteger(item.points)
       );
       const filtered = validHistory.filter((item) => {
+        if (historyFilter === 'legacy') return item.unitScope === 'legacy_unverified';
+        if (latest.stage1 && item.unitScope === 'legacy_unverified' && historyFilter !== 'all')
+          return false;
         if (historyFilter === 'earned') {
           return (
             item.status === 'confirmed' &&
@@ -660,7 +678,9 @@
       for (const item of pageItems) {
         const row = el('div', 'rr-history-row');
         const left = el('div');
-        left.append(el('strong', '', TYPE_NAMES[item.kind] || 'Point変動'));
+        left.append(el('strong', '', item.unitScope === 'legacy_unverified'
+          ? '旧・未統合Point（元の記録値）'
+          : TYPE_NAMES[item.kind] || 'Point変動'));
         left.append(
           el(
             'small',
@@ -673,7 +693,8 @@
           el(
             'b',
             '',
-            (item.points > 0 ? '+' : '') + number(item.points) + ' pt'
+            (item.points > 0 ? '+' : '') + number(item.points) +
+              (item.unitScope === 'legacy_unverified' ? '（換算未確定）' : ' pt')
           )
         );
         list.append(row);
@@ -977,7 +998,7 @@
       const send = el(
         'button',
         'rr-action',
-        s.formalEnabled ? '交換を申請する' : '交換受付準備中'
+        s.formalEnabled && !s.stage1 ? '交換を申請する' : '交換受付準備中'
       );
       send.type = 'submit';
       const available =
@@ -986,6 +1007,7 @@
           : null;
       const active =
         s.formalEnabled &&
+        !s.stage1 &&
         s.exchangeEnabled &&
         s.giftProviderReady &&
         typeof onExchange === 'function' &&
@@ -1068,6 +1090,7 @@
         use.type = 'button';
         const permitted =
           latest.formalEnabled &&
+          !latest.stage1 &&
           feature.approved === true &&
           validPoints(feature.pricePoints) &&
           feature.pricePoints > 0 &&
