@@ -82,7 +82,10 @@ test('Stage 1 pending XP replay is bounded and chronological without maintenance
   )?.[1];
   assert.ok(review);
   assert.equal(
-    review.replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim(),
+    review
+      .replace(/--[^\n]*/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
     "begin return jsonb_build_object('status','maintenance_deferred'); end"
   );
   assert.doesNotMatch(source, /create\s+extension\s+pg_cron/i);
