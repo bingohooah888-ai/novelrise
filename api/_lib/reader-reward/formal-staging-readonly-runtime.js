@@ -126,13 +126,26 @@ const SELECT_ONLY = /^\s*select\s/i;
 // cannot persist across requests or leak when the pool reuses a connection.
 // This guards accidental cross-reader access; DB-role secret compromise must
 // still be treated as critical, because custom GUCs are not tamper-proof.
-export async function withStagingVerifiedReaderQuery(pgPool, userId, run) {
-  if (!UUID.test(userId || '') || typeof run !== 'function')
+export async function withStagingVerifiedReaderQuery(
+  pgPool,
+  userId,
+  run,
+  { repeatableRead = false } = {}
+) {
+  if (
+    !UUID.test(userId || '') ||
+    typeof run !== 'function' ||
+    typeof repeatableRead !== 'boolean'
+  )
     throw new TypeError('Verified reader and scoped query callback required');
   const connection = await pgPool.connect();
   let started = false;
   try {
-    await connection.query('BEGIN READ ONLY');
+    await connection.query(
+      repeatableRead
+        ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'
+        : 'BEGIN READ ONLY'
+    );
     started = true;
     await connection.query(
       "select set_config('novelight.formal_reader_id', $1, true)",
@@ -308,8 +321,8 @@ export function createStagingReadOnlyFormalApplication(env = process.env) {
       }
       return client.query(sql, params);
     },
-    withVerifiedReaderQuery(userId, run) {
-      return withStagingVerifiedReaderQuery(client, userId, run);
+    withVerifiedReaderQuery(userId, run, options) {
+      return withStagingVerifiedReaderQuery(client, userId, run, options);
     },
     connect() {
       throw new Error('FORMAL_STAGING_TRANSACTIONS_DISABLED');
