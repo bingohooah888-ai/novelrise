@@ -159,3 +159,87 @@ test('Preview suppression remains limited to the common analytics client', () =>
     /if \(isVercelPreviewHost\(\)\) \{\s+return \{ accepted: false, recorded_count: 0, disabled: 'preview' \};/
   );
 });
+
+test('qualified reading retries one transient failure with unchanged identity and keepalive', async () => {
+  const options = [];
+  const analytics = new Function(
+    'isVercelPreviewHost',
+    'fetch',
+    'console',
+    'Date',
+    analyticsSource + '; return analyticsEvent;'
+  )(
+    () => false,
+    async (_url, opts) => {
+      options.push(opts);
+      if (options.length === 1) throw new TypeError('network');
+      return { ok: true, json: async () => ({ accepted: true }) };
+    },
+    console,
+    { now: () => Date.parse('2026-12-09T00:05:00Z') }
+  );
+  let sessionReads = 0;
+  const client = {
+    auth: {
+      getSession: async () => {
+        sessionReads++;
+        return { data: { session: { access_token: 'test-token' } } };
+      }
+    }
+  };
+  assert.equal(
+    (
+      await analytics(client, {
+        action: 'journey',
+        event_type: 'episode_read_10s'
+      })
+    ).accepted,
+    true
+  );
+  assert.equal(options.length, 2);
+  assert.equal(sessionReads, 1);
+  assert.deepEqual(options[0], options[1]);
+  assert.equal(options[0].keepalive, true);
+});
+
+test('reading retry is bounded; duplicates, client errors, rollover and other events do not retry', async () => {
+  for (const [payload, status, time, expected] of [
+    [{ action: 'journey', event_type: 'episode_read_10s' }, 503, '00:05:00', 2],
+    [{ action: 'journey', event_type: 'episode_read_10s' }, 400, '00:05:00', 1],
+    [{ action: 'journey', event_type: 'episode_read_10s' }, 503, '00:59:55', 1],
+    [{ action: 'visit' }, 503, '00:05:00', 1],
+    [{ action: 'journey', event_type: 'episode_read_10s' }, 200, '00:05:00', 1]
+  ]) {
+    let calls = 0;
+    const analytics = new Function(
+      'isVercelPreviewHost',
+      'fetch',
+      'console',
+      'Date',
+      analyticsSource + '; return analyticsEvent;'
+    )(
+      () => false,
+      async () => {
+        calls++;
+        return {
+          ok: status === 200,
+          status,
+          json: async () => ({ accepted: false })
+        };
+      },
+      console,
+      { now: () => Date.parse('2026-12-09T' + time + 'Z') }
+    );
+    const client = {
+      auth: { getSession: async () => ({ data: { session: null } }) }
+    };
+    if (status === 200)
+      assert.equal((await analytics(client, payload)).accepted, false);
+    else
+      await assert.rejects(
+        analytics(client, payload),
+        /Analytics request failed/
+      );
+    assert.equal(calls, expected);
+  }
+});

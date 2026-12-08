@@ -788,15 +788,33 @@
       console.error('analytics session lookup failed', error);
     }
 
-    const response = await fetch('/api/analytics-event', {
+    const isRead = payload.action === 'journey' &&
+      payload.event_type === 'episode_read_10s';
+    const started = Date.now();
+    const canRetry = () => {
+      const now = Date.now();
+      return isRead && now >= started && now - started <= 5000 &&
+        Math.floor(started / 3600000) === Math.floor((now + 10000) / 3600000);
+    };
+    const options = {
       method: 'POST',
       credentials: 'same-origin',
       headers,
-      body: JSON.stringify(payload)
-    });
-    if (!response.ok)
-      throw new Error(`Analytics request failed: ${response.status}`);
-    return response.json();
+      body: JSON.stringify(payload),
+      ...(isRead ? { keepalive: true } : {})
+    };
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await fetch('/api/analytics-event', options);
+      } catch (error) {
+        if (attempt === 0 && canRetry()) continue;
+        throw error;
+      }
+      if (response.ok) return response.json();
+      if (attempt === 0 && response.status >= 500 && canRetry()) continue;
+      throw new Error('Analytics request failed: ' + response.status);
+    }
   }
 
   async function recordVisit(client) {

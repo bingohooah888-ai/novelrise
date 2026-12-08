@@ -307,3 +307,66 @@ test('invalid bearer is rejected and database rate limits stay enumeration-neutr
   assert.equal(response.state.statusCode, 200);
   assert.deepEqual(response.state.body, { accepted: false });
 });
+
+test('anonymous declared crawlers do not write passive metrics or impressions', async () => {
+  const { handler, calls } = dependencies();
+  for (const body of [
+    { action: 'visit' },
+    { action: 'acquisition' },
+    { action: 'episode-pv' },
+    { action: 'neutral-search-impressions' },
+    { action: 'journey', event_type: 'detail_open' },
+    { action: 'journey', event_type: 'episode_read_10s' }
+  ]) {
+    const { res, state } = responseState();
+    await handler(
+      request({
+        headers: {
+          ...request().headers,
+          'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1)'
+        },
+        body
+      }),
+      res
+    );
+    assert.equal(state.statusCode, 200);
+    assert.deepEqual(state.body, {
+      accepted: false,
+      ignored: 'declared_crawler'
+    });
+  }
+  assert.deepEqual(calls.service, []);
+});
+
+test('ordinary anonymous browsers and authenticated readers retain analytics', async () => {
+  const { handler, calls } = dependencies();
+  for (const headers of [
+    {
+      ...request().headers,
+      'user-agent': 'Mozilla/5.0 Chrome/140.0 Safari/537.36'
+    },
+    {
+      ...request().headers,
+      'user-agent': 'Googlebot/2.1',
+      authorization: 'Bearer verified-token'
+    }
+  ]) {
+    const { res, state } = responseState();
+    await handler(
+      request({
+        headers,
+        body: {
+          action: 'journey',
+          event_type: 'episode_read_10s',
+          novel_id: '1',
+          episode_id: '2'
+        }
+      }),
+      res
+    );
+    assert.equal(state.statusCode, 200);
+    assert.equal(state.body.accepted, true);
+  }
+  assert.equal(calls.service.length, 1);
+  assert.equal(calls.authenticated.length, 1);
+});

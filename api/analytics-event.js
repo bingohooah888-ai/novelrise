@@ -111,6 +111,25 @@ export function isInternalReferral(body) {
   );
 }
 
+function isDeclaredCrawler(req, body) {
+  const passive =
+    [
+      'visit',
+      'acquisition',
+      'episode-pv',
+      'neutral-search-impressions'
+    ].includes(body.action) ||
+    (body.action === 'journey' &&
+      ['detail_open', 'episode_read_10s'].includes(body.event_type));
+  // Explicit crawler identifiers only. Missing UA or ordinary browsers are not bots.
+  return (
+    passive &&
+    /\b(?:Googlebot|bingbot|DuckDuckBot|YandexBot|Baiduspider|Applebot|GPTBot|ClaudeBot|Bytespider|CCBot|facebookexternalhit|Twitterbot)\b/i.test(
+      String(req.headers['user-agent'] ?? '')
+    )
+  );
+}
+
 function isRateLimit(error) {
   return (
     error?.code === 'P0001' &&
@@ -149,6 +168,12 @@ export function createAnalyticsEventHandler({
           return res.status(401).json({ error: 'UNAUTHORIZED' });
         }
         authenticatedClient = createAuthenticatedClient(token);
+      }
+
+      if (!authenticatedClient && isDeclaredCrawler(req, body)) {
+        return res
+          .status(200)
+          .json({ accepted: false, ignored: 'declared_crawler' });
       }
 
       const fingerprint = fingerprintRequest(req);

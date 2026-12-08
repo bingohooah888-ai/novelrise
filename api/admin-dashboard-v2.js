@@ -3,6 +3,7 @@ import { requireAdmin } from './_lib/admin-auth.js';
 import {
   buildAdminAlerts,
   buildMetricComparisons,
+  dailyMetricsRefreshFrom,
   normalizeAdminRange
 } from './_lib/admin-metrics.js';
 
@@ -57,22 +58,12 @@ async function refreshMetricsIfNeeded(today) {
   const { data, error } = await supabase
     .from('admin_metrics_daily')
     .select('metric_date,updated_at')
+    .lte('metric_date', today)
     .order('metric_date', { ascending: false })
-    .limit(1);
+    .limit(2);
   if (error) throw error;
 
-  const latest = data?.[0] ?? null;
-  let fromDate = null;
-  if (!latest) {
-    fromDate = '2026-08-23';
-  } else if (latest.metric_date < today) {
-    fromDate = addDays(latest.metric_date, 1);
-  } else {
-    const updatedAt = new Date(latest.updated_at).getTime();
-    const stale =
-      !Number.isFinite(updatedAt) || Date.now() - updatedAt > 15 * 60 * 1000;
-    if (stale) fromDate = today;
-  }
+  const fromDate = dailyMetricsRefreshFrom(data, today);
 
   if (!fromDate) return;
   const { error: refreshError } = await supabase.rpc(
@@ -164,10 +155,8 @@ export default async function handler(req, res) {
       loadCurrentSignals()
     ]);
 
-    const todayRow = rows.find((row) => row.metric_date === today) ?? {
-      metric_date: today,
-      ...Object.fromEntries(METRIC_KEYS.map((key) => [key, 0]))
-    };
+    const todayRow = rows.find((row) => row.metric_date === today);
+    if (!todayRow) throw new Error('Current daily metrics are missing');
     const comparisons = buildMetricComparisons(rows, METRIC_KEYS);
     const alerts = buildAdminAlerts({
       rows,

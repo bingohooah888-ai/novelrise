@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   buildAdminAlerts,
   buildMetricComparisons,
+  dailyMetricsRefreshFrom,
   normalizeAdminRange,
   percentDelta
 } from '../api/_lib/admin-metrics.js';
@@ -59,4 +60,44 @@ test('admin alerts notify only and surface operational thresholds', () => {
   assert.ok(codes.includes('INQUIRIES_BACKLOG'));
   assert.ok(codes.includes('RENDER_FAILURES'));
   assert.ok(codes.includes('ZERO_PV_RATE_HIGH'));
+});
+
+test('daily refresh closes the previous JST day and catches multi-day gaps', () => {
+  const row = { metric_date: '2026-12-08', updated_at: '2026-12-08T14:50:00Z' };
+  assert.equal(dailyMetricsRefreshFrom([row], '2026-12-09'), '2026-12-08');
+  assert.equal(dailyMetricsRefreshFrom([row], '2026-12-12'), '2026-12-08');
+  assert.equal(dailyMetricsRefreshFrom([], '2026-12-09'), '2026-08-23');
+});
+
+test('daily refresh finalizes stale yesterday even if today was already sampled', () => {
+  const now = Date.parse('2026-12-08T15:05:00Z');
+  const today = {
+    metric_date: '2026-12-09',
+    updated_at: '2026-12-08T15:01:00Z'
+  };
+  const yesterday = {
+    metric_date: '2026-12-08',
+    updated_at: '2026-12-08T14:59:59Z'
+  };
+  assert.equal(
+    dailyMetricsRefreshFrom([today, yesterday], today.metric_date, now),
+    yesterday.metric_date
+  );
+  assert.equal(
+    dailyMetricsRefreshFrom([today], today.metric_date, now),
+    yesterday.metric_date
+  );
+  yesterday.updated_at = '2026-12-08T15:01:00Z';
+  assert.equal(
+    dailyMetricsRefreshFrom([today, yesterday], today.metric_date, now),
+    null
+  );
+  assert.equal(
+    dailyMetricsRefreshFrom(
+      [today, yesterday],
+      today.metric_date,
+      now + 16 * 60000
+    ),
+    today.metric_date
+  );
 });
