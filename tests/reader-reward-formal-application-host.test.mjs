@@ -273,3 +273,80 @@ test('unregistered application wires admin maintenance readiness without running
   );
   assert.equal(calls.length, 1);
 });
+
+test('Stage 1 dormant host cannot activate the unresolved service and keeps old writers disabled', async () => {
+  let queries = 0;
+  const pool = {
+    async query() {
+      queries++;
+      throw new Error('unexpected query');
+    },
+    async connect() {
+      queries++;
+      throw new Error('unexpected connection');
+    }
+  };
+  const base = {
+    pool,
+    supabase: {
+      auth: {
+        async getUser() {
+          return { data: { user: null } };
+        }
+      }
+    },
+    releaseTimestampIso: RELEASE,
+    releaseConfiguration: {
+      formalStage1SplitAssets: true,
+      formalRewardsEnabled: false,
+      formalEarningsEnabled: false,
+      productionCutoverApproved: false
+    },
+    trustedServerAuthorization: {},
+    unitVerification: {},
+    now: () => Date.parse(CLOCK),
+    catalog: [],
+    policy: {},
+    env: {}
+  };
+  for (const flag of [
+    'formalRewardsEnabled',
+    'formalEarningsEnabled',
+    'productionCutoverApproved'
+  ]) {
+    assert.throws(
+      () =>
+        createUnregisteredFormalApplication({
+          ...base,
+          releaseConfiguration: { ...base.releaseConfiguration, [flag]: true }
+        }),
+      /FORMAL_STAGE1_SERVICE_NOT_CONNECTED/
+    );
+  }
+  assert.throws(
+    () =>
+      createUnregisteredFormalApplication({
+        ...base,
+        releaseTimestampIso: undefined
+      }),
+    /FORMAL_STAGE1_RELEASE_TIMESTAMP_REQUIRED/
+  );
+  const application = createUnregisteredFormalApplication(base);
+  assert.equal(
+    (await application.initializeNewReader(USER)).status,
+    'new_reader_initialization_disabled'
+  );
+  assert.equal(
+    (await application.initializeFormalOpening(USER)).status,
+    'beta_opening_unavailable_in_staging_proof'
+  );
+  assert.equal(
+    (await application.drainDueEarnings()).status,
+    'formal_worker_disabled'
+  );
+  assert.equal(
+    (await application.reviewDueMaintenance()).status,
+    'formal_maintenance_disabled'
+  );
+  assert.equal(queries, 0);
+});

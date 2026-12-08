@@ -55,6 +55,21 @@ export function createUnregisteredFormalApplication({
       releaseConfiguration?.productionCutoverApproved === true)
   )
     throw new TypeError('Staging synthetic proof must keep rewards disabled');
+  const stage1 = releaseConfiguration?.formalStage1SplitAssets === true;
+  if (
+    stage1 &&
+    (stagingTestReferenceAt !== undefined ||
+      typeof releaseTimestampIso !== 'string' ||
+      !Number.isFinite(Date.parse(releaseTimestampIso)))
+  )
+    throw new Error('FORMAL_STAGE1_RELEASE_TIMESTAMP_REQUIRED');
+  if (
+    stage1 &&
+    (releaseConfiguration?.formalRewardsEnabled === true ||
+      releaseConfiguration?.formalEarningsEnabled === true ||
+      releaseConfiguration?.productionCutoverApproved === true)
+  )
+    throw new Error('FORMAL_STAGE1_SERVICE_NOT_CONNECTED');
   // New post-release readers are independent from unresolved beta histories.
   // The registration/write gate remains OFF until explicit Staging approval.
   const newReader = createUnregisteredFormalNewReaderOnboarding({
@@ -115,7 +130,7 @@ export function createUnregisteredFormalApplication({
   // Formal read/comment earnings reuse the already implemented durable runner.
   // Its own launch gates remain disabled unless a future trusted host approves.
   const earnings =
-    stagingTestReferenceAt !== undefined
+    stagingTestReferenceAt !== undefined || stage1
       ? Object.freeze({
           enqueueCommittedEvent: async () => ({
             status: 'formal_worker_disabled'
@@ -138,7 +153,7 @@ export function createUnregisteredFormalApplication({
   // Normal formal mode is still disabled until two independent review flags
   // and the trusted-server cutover gate are approved by a future host.
   const maintenance =
-    stagingTestReferenceAt !== undefined
+    stagingTestReferenceAt !== undefined || stage1
       ? Object.freeze({
           inspectConnectionReadiness: async () => ({
             status: 'formal_maintenance_disabled'
@@ -156,8 +171,12 @@ export function createUnregisteredFormalApplication({
 
   // Read Level from scout_level_state and XP ledger; reconcile wallet to the
   // existing canonical Point ledger. No second source of truth is introduced.
+  // Stage 1 uses the future atomic Auth hook, never the old manual initializer.
+  const initializeNewReader = stage1
+    ? async () => ({ status: 'new_reader_initialization_disabled' })
+    : newReader.initializeOne;
   const usage = createUnregisteredFormalPostgresRewardHost({
-    initializeNewReader: newReader.initializeOne,
+    initializeNewReader,
     inspectNewReader:
       stagingTestReferenceAt !== undefined
         ? newReader.inspectVerifiedOne
@@ -173,6 +192,7 @@ export function createUnregisteredFormalApplication({
     pool,
     supabase,
     unitVerification,
+    ...(stage1 ? { stage1ReleaseAt: releaseTimestampIso } : {}),
     now,
     releaseConfiguration,
     trustedServerAuthorization,
@@ -186,7 +206,7 @@ export function createUnregisteredFormalApplication({
     verifyAiRefund
   });
   const opening =
-    stagingTestReferenceAt !== undefined
+    stagingTestReferenceAt !== undefined || stage1
       ? Object.freeze({
           inspect: async () => ({
             status: 'beta_opening_unavailable_in_staging_proof'
@@ -226,7 +246,7 @@ export function createUnregisteredFormalApplication({
         ? newReader.inspectVerifiedOne
         : newReader.inspectOne,
     getNewReaderSummary: stagingAdminSummary,
-    initializeNewReader: newReader.initializeOne,
+    initializeNewReader,
     inspectNewReader:
       stagingTestReferenceAt !== undefined
         ? newReader.inspectVerifiedOne
