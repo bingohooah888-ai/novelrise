@@ -12,6 +12,11 @@ import { createOfflineConnectedReview } from './_lib/ai/offline-connected-review
 import { createOfflineArtReview } from './_lib/ai/offline-art-review.js';
 import { createOfflineOwnerSessionCheck } from './_lib/ai/owner-session-evidence.js';
 import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
+import {
+  isolatedTextTarget,
+  createIsolatedTextDelegation,
+  accountingBearer
+} from './_lib/ai/isolated-text-delegation.js';
 
 const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
 const FEATURES = new Set([
@@ -40,11 +45,18 @@ export function createAiInputPreviewHandler({
     applyAdminSecurityHeaders(res);
     res.setHeader('Cache-Control', 'no-store');
     const fail = (status, code) => res.status(status).json({ error: code });
+    let isolated;
+    try {
+      isolated = isolatedTextTarget(env);
+    } catch {
+      return fail(404, 'AI_INPUT_PREVIEW_DISABLED');
+    }
+    const sourceUrl = isolated?.source || STAGING;
     if (
       env.NOVELIGHT_AI_INPUT_PREVIEW_ENABLED !== 'true' ||
       env.VERCEL_ENV !== 'preview' ||
-      env.SUPABASE_URL !== STAGING ||
-      env.NOVELIGHT_STAGING_SUPABASE_URL !== STAGING ||
+      env.SUPABASE_URL !== sourceUrl ||
+      env.NOVELIGHT_STAGING_SUPABASE_URL !== sourceUrl ||
       STOP_FLAGS.some((key) => env[key] !== 'false')
     )
       return fail(404, 'AI_INPUT_PREVIEW_DISABLED');
@@ -94,33 +106,53 @@ export function createAiInputPreviewHandler({
         return fail(400, 'AI_INVALID_INPUT');
       }
       const pinned = globalThis.structuredClone(body);
+      const delegation = isolated
+        ? createIsolatedTextDelegation({
+            env,
+            createClient: createClientImpl,
+            sourceToken: token,
+            financialToken: accountingBearer(req),
+            financialActorIds: JSON.parse(
+              env.NOVELIGHT_AI_TEXT_POLICY || 'null'
+            )?.actorIds,
+            now: () => nowEpochSeconds() * 1000
+          })
+        : null;
+      if (delegation)
+        await delegation.verify({
+          featureKey: pinned.featureKey,
+          selection: pinned.selection,
+          action: 'prepare'
+        });
       const deadline = Date.now() + 8000;
       const guardTime = () => {
         if (Date.now() >= deadline)
           throw new Error('AI_INPUT_PREVIEW_UNAVAILABLE');
       };
-      const client = createClientImpl(STAGING, env.SUPABASE_PUBLISHABLE_KEY, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false
-        },
-        global: {
-          headers: { Authorization: 'Bearer ' + token },
-          fetch: (url, options) => {
-            guardTime();
-            return globalThis.fetch(url, {
-              ...options,
-              signal: globalThis.AbortSignal.timeout(
-                Math.max(1, deadline - Date.now())
-              )
-            });
+      const client =
+        delegation?.source ||
+        createClientImpl(sourceUrl, env.SUPABASE_PUBLISHABLE_KEY, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false
+          },
+          global: {
+            headers: { Authorization: 'Bearer ' + token },
+            fetch: (url, options) => {
+              guardTime();
+              return globalThis.fetch(url, {
+                ...options,
+                signal: globalThis.AbortSignal.timeout(
+                  Math.max(1, deadline - Date.now())
+                )
+              });
+            }
           }
-        }
-      });
-      let observe = checkSession;
+        });
+      let observe = delegation ? delegation.checkSourceSession : checkSession;
       if (typeof observe !== 'function') {
-        const observer = createClientImpl(STAGING, env.SUPABASE_SECRET_KEY, {
+        const observer = createClientImpl(sourceUrl, env.SUPABASE_SECRET_KEY, {
           auth: {
             persistSession: false,
             autoRefreshToken: false,
@@ -142,7 +174,7 @@ export function createAiInputPreviewHandler({
           nowEpochSeconds,
           verifySignedClaims: async (bearer) => {
             const value = await client.auth.getClaims(bearer);
-            if (value?.data?.claims?.iss !== STAGING + '/auth/v1')
+            if (value?.data?.claims?.iss !== sourceUrl + '/auth/v1')
               throw new Error('AI_ACCESS_DENIED');
             return value;
           },

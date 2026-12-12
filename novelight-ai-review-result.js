@@ -1282,7 +1282,8 @@
         !location.hostname.endsWith('.vercel.app') ||
         location.hostname === 'novelrise.vercel.app' ||
         location.pathname.split('/').pop() !== page ||
-        client?.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co') {
+        !/^https:\/\/[a-z]{20}\.supabase\.co$/.test(client?.supabaseUrl || '') ||
+        client.supabaseUrl === 'https://fiepaguycecrredwrcwx.supabase.co') {
       return null;
     }
     return document.querySelector('[data-novelight-ai-review-host]');
@@ -1349,7 +1350,7 @@
       return true;
     };
     const matchesSession = (session) => sameStagingSession(authScope, stagingSessionScope(session));
-    stagingHosts.set(root, { ticket, current, dispose, forms, cleanups, acceptSession, matchesSession });
+    stagingHosts.set(root, { ticket, current, dispose, forms, cleanups, acceptSession, matchesSession, sourceUrl: client.supabaseUrl });
     try {
       win.addEventListener('pagehide', dispose);
       win.addEventListener('pageshow', onPageShow);
@@ -1387,11 +1388,16 @@
     });
     if (!response.ok) throw new Error('unavailable');
     const facts = await response.json();
+    const host = stagingHosts.get(root);
+    const normal = facts.supabase?.url === 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
+    const isolated = facts.isolatedText?.sourceUrl === facts.supabase?.url &&
+      facts.isolatedText?.accountingUrl === 'https://wmlzjgvxgoyrovdhbqbg.supabase.co' &&
+      facts.isolatedText?.sourceActorAuthority === 'source-auth' &&
+      facts.isolatedText?.financialActorAuthority === 'accounting-auth-and-owner-scope';
     if (facts.vercelEnv !== 'preview' ||
-        facts.supabase?.url !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co') {
+        facts.supabase?.url !== host?.sourceUrl || (!normal && !isolated)) {
       throw new Error('unavailable');
     }
-    const host = stagingHosts.get(root);
     if (host) host.textExecutionEnabled = facts.aiTextExecutionEnabled === true;
   }
 

@@ -11,6 +11,11 @@ import { requireAiFeature } from './_lib/ai/registry.js';
 import { evaluateOwnerSessionEvidence } from './_lib/ai/owner-session-evidence.js';
 import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
 import {
+  isolatedTextTarget,
+  createIsolatedTextDelegation,
+  accountingBearer
+} from './_lib/ai/isolated-text-delegation.js';
+import {
   createTextReaders,
   createTextExecution,
   TEXT_TIMING
@@ -27,6 +32,16 @@ const denied = () => {
   throw Error('AI_ACCESS_DENIED');
 };
 export function textHostEnabled(env = {}) {
+  if (env.NOVELIGHT_AI_ISOLATED_TEXT_ENABLED === 'true') {
+    try {
+      return (
+        env.NOVELIGHT_AI_TEXT_EXECUTION_ENABLED === 'true' &&
+        Boolean(isolatedTextTarget(env))
+      );
+    } catch {
+      return false;
+    }
+  }
   return (
     env.NOVELIGHT_AI_TEXT_EXECUTION_ENABLED === 'true' &&
     env.VERCEL_ENV === 'preview' &&
@@ -144,7 +159,8 @@ export function createAiTextReviewHandler({
       'AI_PROVIDER_OUTCOME_UNCONFIRMED',
       'AI_SETTLEMENT_UNAVAILABLE',
       'AI_RECEIPT_UNAVAILABLE',
-      'AI_ACCESS_DENIED'
+      'AI_ACCESS_DENIED',
+      'AI_ISOLATED_DELEGATION_DENIED'
     ]);
     const recordStage = (name, error, elapsed) => {
       if (error && failurePhase === null) {
@@ -195,12 +211,13 @@ export function createAiTextReviewHandler({
       )
         return fail(400, 'AI_INVALID_INPUT');
       body = globalThis.structuredClone(body);
-      const executionEnabled =
+      let executionEnabled =
         env.NOVELIGHT_AI_ENABLED === 'true' &&
         env.NOVELIGHT_AI_REVIEW_ENABLED === 'true' &&
         (requireAiFeature(body.featureKey).audience !== 'admin' ||
           env.NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED === 'true');
-      if (body.action === 'execute' && !executionEnabled)
+      const isolated = isolatedTextTarget(env);
+      if (body.action === 'execute' && !executionEnabled && !isolated)
         return fail(404, 'AI_DISABLED');
       const policy = resolveTextPolicy(env, body.featureKey, now());
       const feature = requireAiFeature(body.featureKey);
@@ -217,8 +234,9 @@ export function createAiTextReviewHandler({
       const clientFactory =
         createClientImpl ||
         (await import('@supabase/supabase-js')).createClient;
+      const sourceUrl = isolated?.source || STAGING;
       const client = (key, bearer) =>
-        clientFactory(STAGING, key, {
+        clientFactory(sourceUrl, key, {
           auth: {
             persistSession: false,
             autoRefreshToken: false,
@@ -233,10 +251,23 @@ export function createAiTextReviewHandler({
               })
           }
         });
-      const author = client(env.SUPABASE_PUBLISHABLE_KEY, token);
-      const service = client(env.SUPABASE_SECRET_KEY);
+      const delegation = isolated
+        ? createIsolatedTextDelegation({
+            env,
+            createClient: clientFactory,
+            sourceToken: token,
+            financialToken: accountingBearer(req),
+            financialActorIds: policy.actorIds,
+            now
+          })
+        : null;
+      const author =
+        delegation?.source || client(env.SUPABASE_PUBLISHABLE_KEY, token);
+      const service =
+        delegation?.sourceService || client(env.SUPABASE_SECRET_KEY);
       // Independent DB timeout; browser cancellation must not cancel receipt settlement.
-      const financial = client(env.SUPABASE_SECRET_KEY);
+      const financial =
+        delegation?.financialService || client(env.SUPABASE_SECRET_KEY);
       const readSession = createOfflinePrivateSessionReader({
         lookupOneSession: async ({ sessionId, actorId }) => {
           const v = await service.rpc('novelight_ai_session_exists', {
@@ -248,6 +279,8 @@ export function createAiTextReviewHandler({
         }
       });
       const checkSession = async ({ bearerToken, actorId }) => {
+        if (delegation)
+          return delegation.checkSourceSession({ bearerToken, actorId });
         const v = await author.auth.getClaims(bearerToken);
         const claims = v?.data?.claims;
         if (v?.error || claims?.iss !== STAGING + '/auth/v1') return null;
@@ -265,6 +298,24 @@ export function createAiTextReviewHandler({
       let actorId = null;
       const verifyScope = async () => {
         if (!connected || now() >= Date.parse(policy.validUntil)) denied();
+        if (delegation) {
+          const d = await delegation.verify({
+            featureKey: body.featureKey,
+            selection: body.selection,
+            action: body.action,
+            operationId: body.operationId,
+            sourceHash: body.sourceHash
+          });
+          actorId = d.financialActorId;
+          workId = d.financialWorkId;
+          executionEnabled = d.phase === 'execute';
+          return {
+            principal: { id: actorId },
+            workId,
+            readerScope: { delegationHash: d.bindingHash },
+            externalProcessingApproved: true
+          };
+        }
         // Owner/reader-evidence Readers freshly verify getUser + signed private
         // session before/after every source read, including final review. Their
         // source hash binds the actor. Delegate within that SAME boundary,
@@ -303,7 +354,7 @@ export function createAiTextReviewHandler({
         actorId = id;
         return { principal: { id }, workId, externalProcessingApproved: true };
       };
-      const workId =
+      let workId =
         body.selection?.novelId === null ||
         body.selection?.novelId === undefined
           ? null
@@ -343,8 +394,16 @@ export function createAiTextReviewHandler({
         featureKey: body.featureKey,
         selectionHash: hash(body.selection),
         externalProcessingApproved: true,
-        operationId: body.operationId || randomUUID(),
-        expiresAt: policy.validUntil,
+        operationId:
+          delegation?.binding.operationId || body.operationId || randomUUID(),
+        expiresAt: delegation
+          ? new Date(
+              Math.min(
+                Date.parse(policy.validUntil),
+                Date.parse(delegation.binding.expiresAt)
+              )
+            ).toISOString()
+          : policy.validUntil,
         sha: env.VERCEL_GIT_COMMIT_SHA,
         runtimeSha: env.VERCEL_GIT_COMMIT_SHA,
         previewHost: env.VERCEL_URL,
@@ -355,7 +414,15 @@ export function createAiTextReviewHandler({
       const readers = createTextReaders({
         author,
         admin: service,
-        env,
+        env: delegation
+          ? {
+              ...env,
+              NOVELIGHT_ADMIN_USER_IDS:
+                delegation.binding.sourceRole === 'admin'
+                  ? delegation.binding.sourceActorId
+                  : ''
+            }
+          : env,
         checkSession,
         sourceNovelIds: policy.sourceNovelIds,
         now
@@ -365,7 +432,7 @@ export function createAiTextReviewHandler({
         scope,
         readers,
         verifyScope: scopedVerifier,
-        serviceClient: service,
+        serviceClient: delegation ? financial : service,
         financialClient: financial,
         apiKey: env.NOVELIGHT_AI_TEXT_API_KEY,
         onStage: recordStage,
@@ -393,6 +460,13 @@ export function createAiTextReviewHandler({
               sourceHash: body.sourceHash,
               isCurrent: () => connected
             });
+      if (
+        delegation &&
+        body.action === 'prepare' &&
+        delegation.binding.sourceHash !== null &&
+        result.sourceHash !== delegation.binding.sourceHash
+      )
+        denied();
       if (!connected) denied();
       if (body.action === 'execute')
         logDiagnostic({
