@@ -11,7 +11,7 @@ const selection = {
   tagIds: ['adventure']
 };
 
-function fixture() {
+function fixture(sourceNovelIds) {
   const state = {
     actor: ACTOR,
     anonymous: false,
@@ -21,6 +21,7 @@ function fixture() {
     tagMismatch: false,
     revoked: false,
     calls: [],
+    requests: [],
     authCalls: 0
   };
   const candidates = ['2', '3', '1', '4', '5'].map((id) => ({
@@ -34,6 +35,7 @@ function fixture() {
     author_name: 'PRIVATE_AUTHOR'
   }));
   const reader = createOfflineReaderSelectionReader({
+    sourceNovelIds,
     async createReaderClient({ token }) {
       assert.equal(token, TOKEN);
       return {
@@ -53,19 +55,30 @@ function fixture() {
         },
         async rpc(name, args) {
           state.calls.push(name);
+          state.requests.push({ name, args });
           if (name === 'novelight_neutral_search_v2') {
             assert.equal(args.p_sort, 'new');
             assert.equal(args.p_limit, 24);
             assert.equal(args.p_offset, 0);
             return { data: candidates };
           }
-          assert.deepEqual(args.p_novel_ids, ['2', '3', '1', '4', '5']);
+          assert.deepEqual(
+            args.p_novel_ids,
+            sourceNovelIds
+              ? ['2', '3', '1', '4', '5'].filter((id) =>
+                  sourceNovelIds.includes(id)
+                )
+              : ['2', '3', '1', '4', '5']
+          );
           if (name === 'novelight_hidden_novel_ids') {
-            return { data: state.hidden };
+            return {
+              data: state.hidden.filter((id) => args.p_novel_ids.includes(id))
+            };
           }
           assert.equal(name, 'novelight_search_card_metadata');
           return {
             data: candidates
+              .filter((row) => args.p_novel_ids.includes(row.novel_id))
               .filter((row) => !state.missing.includes(row.novel_id))
               .reverse()
               .map((row) => ({
@@ -155,4 +168,71 @@ test('reader source fails closed on identity, tags and missing eligibility', asy
   await assert.rejects(
     reader.prepare(feature, { ...selection, rows: [] }, TOKEN)
   );
+});
+
+test('server consent ceiling filters discovery before metadata/prompt and keeps neutral order', async () => {
+  const { state, reader } = fixture(['1', '2']);
+  const request = { query: '冒険' };
+  const p = await reader.prepare('discovery-assistant', request, TOKEN);
+  assert.equal(state.requests[0].args.p_keyword, '冒険');
+  assert.deepEqual(state.requests[1].args.p_novel_ids, ['2', '1']);
+  const data = JSON.parse(p.prompt.user).untrusted_data;
+  assert.deepEqual(
+    data.rows.map((r) => r.novelId),
+    ['2', '1']
+  );
+  assert.doesNotMatch(p.prompt.user, /作品[345]|PRIVATE_AUTHOR/);
+  const response = {
+    requestHash: p.requestHash,
+    modelText: JSON.stringify({
+      items: [
+        { novelId: '1', field: 'tag', quote: '旅' },
+        { novelId: '2', field: 'tag', quote: '旅' }
+      ]
+    })
+  };
+  const checked = await reader.review(
+    'discovery-assistant',
+    request,
+    TOKEN,
+    response
+  );
+  assert.deepEqual(
+    checked.items.map((r) => r.novelId),
+    ['2', '1']
+  );
+  await assert.rejects(
+    reader.review('discovery-assistant', request, TOKEN, {
+      ...response,
+      modelText: '{"items":[{"novelId":"3","field":"tag","quote":"旅"}]}'
+    })
+  );
+  const changed = fixture(['1', '2', '5']);
+  await assert.rejects(
+    changed.reader.review('discovery-assistant', request, TOKEN, response)
+  );
+  await assert.rejects(
+    reader.prepare(
+      'discovery-assistant',
+      { ...request, sourceNovelIds: ['3'] },
+      TOKEN
+    )
+  );
+});
+
+test('empty consent intersection stops before metadata and invalid server ceilings reject', async () => {
+  const { reader, state } = fixture(['6']);
+  await assert.rejects(
+    reader.prepare('discovery-assistant', { query: '冒険' }, TOKEN)
+  );
+  assert.equal(state.calls.length, 1);
+  for (const sourceNovelIds of [
+    [],
+    ['0'],
+    ['1', '1'],
+    [1],
+    null,
+    Array.from({ length: 25 }, (_, i) => String(i + 1))
+  ])
+    assert.throws(() => createOfflineReaderSelectionReader({ sourceNovelIds }));
 });

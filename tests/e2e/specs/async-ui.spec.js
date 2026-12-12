@@ -15,3 +15,5 @@ import './novel-owner-detail-render.spec.js';
 import './ai-owner-consent-browser.js';
 import './ai-owner-trial-browser.js';
 import './ai-offline-review-browser.js';
+import './ai-prepublish-trial-browser.js';
+import './ai-text-execution-browser.js';
