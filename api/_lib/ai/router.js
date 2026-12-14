@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { requireAiFeature } from './registry.js';
+import { aiReviewCode } from './context.js';
 
 export class AiRouterError extends Error {
   constructor(code) {
@@ -46,7 +47,12 @@ export function createAiRouter({
   providers,
   routes,
   cache = null,
-  enabled = false
+  enabled = false,
+  prelimited = false,
+  now = Date.now,
+  onStage = () => {},
+  timing = null,
+  review = null
 }) {
   if (
     typeof authorize !== 'function' ||
@@ -56,9 +62,340 @@ export function createAiRouter({
     !audit ||
     typeof audit.record !== 'function' ||
     !providers ||
-    !routes
+    !routes ||
+    (review !== null && typeof review !== 'function') ||
+    (prelimited &&
+      (prelimited !== true ||
+        typeof budget.claim !== 'function' ||
+        typeof now !== 'function'))
   ) {
     throw new AiRouterError('AI_SECURITY_BACKEND_REQUIRED');
+  }
+
+  // Opt-in minimum execution policy. Existing frozen compositions are not
+  // enabled or replaced. A durable claim is the start/STOP linearization point;
+  // STOP cannot undo a request already dispatched to an external provider.
+  async function runPrelimited({
+    feature,
+    principal,
+    workId,
+    revision,
+    readerScope,
+    system,
+    user,
+    signal,
+    operationId
+  }) {
+    principal = globalThis.structuredClone(principal);
+    readerScope = globalThis.structuredClone(readerScope);
+    if (
+      typeof principal.id !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        principal.id
+      ) ||
+      typeof revision !== 'string' ||
+      revision.length > 256 ||
+      typeof operationId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        operationId
+      ) ||
+      Buffer.byteLength(JSON.stringify(readerScope)) > 4096 ||
+      feature.key === 'art-generation' ||
+      (signal && !(signal instanceof globalThis.AbortSignal))
+    ) {
+      throw new AiRouterError('AI_INVALID_INPUT');
+    }
+    const configured = routes[feature.key] || routes[feature.costTier];
+    if (!Array.isArray(configured) || configured.length !== 1)
+      throw new AiRouterError('AI_ROUTE_NOT_CONFIGURED');
+    const route = { ...configured[0] };
+    validateRoute(route, providers);
+    const generate = providers[route.provider].generate.bind(
+      providers[route.provider]
+    );
+    const prepareDispatch = providers[route.provider].prepareDispatch?.bind(
+      providers[route.provider]
+    );
+    const expires = Date.parse(route.priceValidUntil);
+    const started = now();
+    // Only the server-composed general text host opts into these finite limits.
+    // Trial and other existing routes retain the30s/75s ceilings.
+    const generalTextTiming = timing?.profile === 'text';
+    if (
+      !Number.isSafeInteger(started) ||
+      !Number.isFinite(expires) ||
+      expires <= started ||
+      expires - started > 86400000 ||
+      route.provider !== 'openai' ||
+      route.inputMicrosPerMillion < 1 ||
+      route.outputMicrosPerMillion < 1 ||
+      route.maxOutputTokens < 16 ||
+      !Number.isSafeInteger(route.timeoutMs) ||
+      route.timeoutMs < 1000 ||
+      route.timeoutMs > (generalTextTiming ? 60000 : 30000)
+    ) {
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+    }
+    // Keep the small-request byte envelope; formal quotes use the separately
+    // verified Provider input ceiling, including protocol overhead.
+    const inputBytes = Buffer.byteLength(system + user, 'utf8') + 1024;
+    if (inputBytes > 36000) throw new AiRouterError('AI_INVALID_INPUT');
+    // A formal host reserves against a verified Provider input ceiling, not
+    // a guessed token count. The existing small-request byte bound remains.
+    const tokenCeiling = route.maxInputTokens ?? inputBytes;
+    if (
+      !Number.isSafeInteger(tokenCeiling) ||
+      tokenCeiling < inputBytes ||
+      tokenCeiling > 1050000
+    )
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+    const price = (input, output) => {
+      const value =
+        (BigInt(input) * BigInt(route.inputMicrosPerMillion) +
+          BigInt(output) * BigInt(route.outputMicrosPerMillion) +
+          999999n) /
+        1000000n;
+      if (value > BigInt(Number.MAX_SAFE_INTEGER))
+        throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+      return Number(value);
+    };
+    const ceilingMicros = price(tokenCeiling, route.maxOutputTokens);
+    if (ceilingMicros < 1 || ceilingMicros > 10000000000)
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+    const scope = { feature, principal, workId, revision, readerScope };
+    // One explicit server operation, stable across reconnects, price refreshes,
+    // model/config changes and day boundaries. Different payloads cannot reuse
+    // the same operation to obtain a second dispatch. No prompt is persisted.
+    const requestHash = hash({
+      actorId: principal.id.toLowerCase(),
+      operationId: operationId.toLowerCase()
+    });
+    if (
+      timing &&
+      (!Number.isSafeInteger(timing.absoluteDeadlineMs) ||
+        timing.absoluteDeadlineMs <= started ||
+        timing.absoluteDeadlineMs - started >
+          (generalTextTiming ? 120000 : 75000) ||
+        !['dispatchMs', 'settlementMs', 'reviewMs'].every(
+          (k) =>
+            Number.isSafeInteger(timing[k]) &&
+            timing[k] > 0 &&
+            timing[k] <= 15000
+        ))
+    )
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+    let deadline = timing
+      ? Math.min(started + timing.dispatchMs, timing.absoluteDeadlineMs)
+      : started + route.timeoutMs;
+    let activeStage = 'authorization';
+    const stage = (name) => {
+      activeStage = name;
+      onStage(name);
+    };
+    const phase = (ms) => {
+      if (timing) deadline = Math.min(now() + ms, timing.absoluteDeadlineMs);
+    };
+    const bounded = async (operation) => {
+      const current = now();
+      if (
+        !Number.isSafeInteger(current) ||
+        current < started ||
+        current >= deadline ||
+        signal?.aborted
+      ) {
+        throw new AiRouterError('AI_EXECUTION_INTERRUPTED');
+      }
+      let timer;
+      let cancel;
+      const measuredStage = activeStage;
+      try {
+        const value = await Promise.race([
+          Promise.resolve().then(operation),
+          new Promise((_, reject) => {
+            cancel = () =>
+              reject(new AiRouterError('AI_EXECUTION_INTERRUPTED'));
+            timer = globalThis.setTimeout(cancel, deadline - current);
+            signal?.addEventListener('abort', cancel, { once: true });
+          })
+        ]);
+        if (signal?.aborted || now() < current || now() >= deadline)
+          throw new AiRouterError('AI_EXECUTION_INTERRUPTED');
+        return value;
+      } finally {
+        globalThis.clearTimeout(timer);
+        if (cancel) signal?.removeEventListener('abort', cancel);
+        onStage(measuredStage, null, now() - current);
+      }
+    };
+    stage('authorization');
+    if (
+      (await bounded(() =>
+        authorize(globalThis.structuredClone(scope), { boundary: 'reserve' })
+      )) !== true
+    )
+      throw new AiRouterError('AI_ACCESS_DENIED');
+    stage('reservation');
+    const reservation = await bounded(() =>
+      budget.reserve({
+        actorId: principal.id,
+        featureKey: feature.key,
+        workId,
+        ceilingMicros,
+        requestHash
+      })
+    );
+    if (!reservation?.id) throw new AiRouterError('AI_BUDGET_DENIED');
+    let chargedMicros = 0;
+    try {
+      stage('authorization');
+      if (
+        (await bounded(() =>
+          authorize(globalThis.structuredClone(scope), { boundary: 'claim' })
+        )) !== true
+      )
+        throw new AiRouterError('AI_ACCESS_DENIED');
+      stage('claim');
+      if (
+        now() >= expires ||
+        (await bounded(() =>
+          budget.claim({
+            reservationId: reservation.id,
+            actorId: principal.id,
+            featureKey: feature.key,
+            workId,
+            requestHash
+          })
+        )) !== true
+      ) {
+        throw new AiRouterError('AI_DISPATCH_DENIED');
+      }
+      chargedMicros = ceilingMicros;
+      const args = {
+        model: route.model,
+        system,
+        user,
+        maxOutputTokens: route.maxOutputTokens,
+        timeoutMs: route.timeoutMs,
+        dispatchDeadlineMs: deadline,
+        signal,
+        terminalReceiptRequired: true,
+        requestId: requestHash
+      };
+      if (timing && prepareDispatch) await bounded(() => prepareDispatch(args));
+      phase(route.timeoutMs);
+      stage('provider');
+      const result = await bounded(() => {
+        if (now() < started || now() >= expires || signal?.aborted)
+          throw new AiRouterError('AI_DISPATCH_DENIED');
+        return generate({
+          ...args,
+          // Trial phases start the communication budget after STOP verification.
+          // Legacy compositions retain their original shared remaining budget.
+          timeoutMs: Math.max(1, deadline - now()),
+          dispatchDeadlineMs: deadline,
+          signal,
+          terminalReceiptRequired: true,
+          requestId: requestHash
+        });
+      });
+      stage('provider_validation');
+      const input = result?.usage?.inputTokens;
+      const output = result?.usage?.outputTokens;
+      const textReview = timing?.profile === 'text' && review !== null;
+      if (
+        result?.terminal !== true ||
+        typeof result?.text !== 'string' ||
+        (!textReview &&
+          (!result.text.trim() || Buffer.byteLength(result.text) > 16000)) ||
+        !Number.isSafeInteger(input) ||
+        input < 0 ||
+        input > tokenCeiling ||
+        !Number.isSafeInteger(output) ||
+        output < 0 ||
+        output > route.maxOutputTokens
+      ) {
+        throw new AiRouterError('AI_PROVIDER_OUTCOME_UNCONFIRMED');
+      }
+      chargedMicros = price(input, output);
+      phase(timing?.settlementMs);
+      stage(timing ? 'finalization' : 'settlement');
+      await bounded(() =>
+        budget.settle({ reservationId: reservation.id, chargedMicros })
+      );
+      phase(timing?.reviewMs);
+      if (timing) timing.reviewDeadlineMs = deadline;
+      stage('audit');
+      await bounded(() =>
+        audit.record({
+          featureKey: feature.key,
+          actorId: principal.id,
+          workId,
+          provider: route.provider,
+          model: route.model,
+          chargedMicros,
+          cacheHit: false,
+          outcome: 'success'
+        })
+      );
+      // Audit records the settled execution, not successful delivery. Observe
+      // permission AFTER this last asynchronous write so a revoke during audit
+      // cannot release a result based on its earlier authorization.
+      stage('authorization');
+      if (
+        (await bounded(() =>
+          authorize(globalThis.structuredClone(scope), { boundary: 'delivery' })
+        )) !== true
+      )
+        throw new AiRouterError('AI_ACCESS_DENIED');
+      // The connected host validates in this SAME freshly authorized delivery
+      // boundary and deadline. No reusable authorization result leaves Router.
+      let reviewed;
+      if (review) {
+        stage('validator');
+        reviewed = await bounded(() => review(result.text));
+      }
+      // No provider output, manuscript, JWT or prompt is persisted/cached here.
+      if (signal?.aborted || now() < started || now() >= deadline)
+        throw new AiRouterError('AI_EXECUTION_INTERRUPTED');
+      return {
+        text: result.text,
+        provider: route.provider,
+        model: route.model,
+        cached: false,
+        ...(review ? { reviewed } : {})
+      };
+    } catch (error) {
+      onStage(null, error);
+      // Deliberately no settlement/refund on an ambiguous outcome. The full
+      // reservation and consumed claim survive disconnects and process death.
+      // In-flight work may continue at the provider; never start a fallback.
+      try {
+        if (timing) {
+          phase(3000);
+          stage('audit');
+        }
+        await bounded(() =>
+          audit.record({
+            featureKey: feature.key,
+            actorId: principal.id,
+            workId,
+            provider: route.provider,
+            model: route.model,
+            chargedMicros,
+            cacheHit: false,
+            outcome: 'failed'
+          })
+        );
+      } catch {
+        /* fail closed */
+      }
+      if (aiReviewCode(error)) throw error;
+      throw new AiRouterError(
+        error instanceof AiRouterError
+          ? error.code
+          : 'AI_PROVIDER_OUTCOME_UNCONFIRMED'
+      );
+    }
   }
 
   return {
@@ -69,11 +406,17 @@ export function createAiRouter({
       revision,
       readerScope = null,
       system,
-      user
+      user,
+      signal = null,
+      operationId = null
     }) {
       if (!enabled) throw new AiRouterError('AI_DISABLED');
       const feature = requireAiFeature(featureKey);
-      if (!principal?.id || !workId || !revision) {
+      if (
+        !principal?.id ||
+        !revision ||
+        (!workId && (!prelimited || feature.audience === 'author'))
+      ) {
         throw new AiRouterError('AI_ACCESS_DENIED');
       }
       if (
@@ -85,6 +428,18 @@ export function createAiRouter({
       ) {
         throw new AiRouterError('AI_INVALID_INPUT');
       }
+      if (prelimited)
+        return runPrelimited({
+          feature,
+          principal,
+          workId,
+          revision,
+          readerScope,
+          system,
+          user,
+          signal,
+          operationId
+        });
 
       // Server-side authorizer must verify ownership, reader progress, or admin
       // allowlist against trusted DB state on EVERY request (including cache hits).

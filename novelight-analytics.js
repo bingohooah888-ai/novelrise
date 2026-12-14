@@ -573,7 +573,13 @@
       document.querySelectorAll('#period button').forEach((candidate) => {
         candidate.classList.toggle('active', candidate === button);
       });
+      window.NovelightAiReviewResult?.clearStagingReadOnlyPage({document,client,page:'analytics.html'});
       await loadAnalytics();
+      if (days !== next) return;
+      const auth = await client.auth.getSession().catch(() => null);
+      if (days === next && !auth?.error && auth?.data?.session?.user?.id === userId) {
+        window.NovelightAiReviewResult?.mountDormantPage({document,client,page:'analytics.html',authorReadOnly:{actorId:userId,accessToken:auth.data.session.access_token}});
+      }
     });
   });
 
@@ -595,7 +601,7 @@
       return;
     }
     userId = auth.data.session.user.id;
-    window.NovelightAiReviewResult?.mountDormantPage({document,client,page:'analytics.html'});
+    window.NovelightAiReviewResult?.mountDormantPage({document,client,page:'analytics.html',authorReadOnly:{actorId:userId,accessToken:auth.data.session.access_token}});
     void NovelightClient.claimAcquisition(client);
     const profile = await client
       .from('profiles')

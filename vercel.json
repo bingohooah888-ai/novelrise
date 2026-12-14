@@ -8,6 +8,12 @@
     }
   },
   "functions": {
+    "api/ai-text-review.js": {
+      "maxDuration": 150
+    },
+    "api/ai-prepublish-trial.js": {
+      "maxDuration": 90
+    },
     "api/seo/novel.js": {
       "includeFiles": "api/seo/templates/novel.html"
     },

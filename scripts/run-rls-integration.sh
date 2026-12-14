@@ -65,6 +65,7 @@ AI_REPLAY=(
 )
 "${AI_REPLAY[@]}" -f supabase/checks/20261027120000_novelight_ai_shared_runtime_foundation_postcheck.sql
 "${AI_REPLAY[@]}" -f tests/rls/ai-runtime-foundation.sql
+bash scripts/check-ai-prelimited-postgres.sh
 echo "::endgroup::"
 # Only disposable CI PostgreSQL: the chronological replay already installed
 # the candidate SQL. Verify it, roll back while empty, then exercise exact
