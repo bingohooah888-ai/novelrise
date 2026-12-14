@@ -123,6 +123,152 @@ export function createIsolatedTextDelegation({
     ACCOUNTING,
     env.NOVELIGHT_AI_ACCOUNTING_SECRET_KEY
   );
+  return verifyDelegation({
+    source,
+    sourceService,
+    financial,
+    financialService,
+    sourceToken,
+    financialToken,
+    financialActorIds,
+    now,
+    target,
+    features: FEATURES,
+    kind: 'isolated-text-delegation-v1',
+    sha: env.VERCEL_GIT_COMMIT_SHA,
+    host: env.VERCEL_URL
+  });
+}
+
+// Process-only. No HTTP route selects either mode.
+const ANALYTICS = new Set([
+  'analytics-copilot',
+  'reader-dropoff-analysis',
+  'target-reader-analysis',
+  'author-growth-report',
+  'kpi-anomaly'
+]);
+export const LOCAL_ANALYTICS = 'local-analytics-v1';
+export const ANALYTICS_PROJECT = 'proj_rTaPIZwK7EAgtwQDAggih2s8';
+export function localAnalyticsEnabled(featureKey) {
+  const e = process.env;
+  return (
+    e.NOVELIGHT_LOCAL_EVIDENCE === LOCAL_ANALYTICS &&
+    !e.VERCEL &&
+    !e.VERCEL_ENV &&
+    !e.SUPABASE_URL &&
+    !e.NOVELIGHT_STAGING_SUPABASE_URL &&
+    e.NODE_ENV !== 'production' &&
+    e.NODE_ENV !== 'staging' &&
+    [
+      'NOVELIGHT_AI_ENABLED',
+      'NOVELIGHT_AI_REVIEW_ENABLED',
+      'NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED',
+      'NOVELIGHT_AI_020705_ONE_SHOT_ENABLED'
+    ].every((k) => e[k] === 'false') &&
+    ANALYTICS.has(featureKey)
+  );
+}
+// Integer nano-USD. These are minima for the existing 50 rows and the
+// current batch. Only the service-readable, owner-pinned scope can supply them.
+function checkLocalAdmission(p, featureKey, now) {
+  const { priorNanoUSD, batchNanoUSD, usageCheckedAt, providerProjectId } = p;
+  const checked = Date.parse(usageCheckedAt);
+  const maximum = 515211000;
+  if (
+    !localAnalyticsEnabled(featureKey) ||
+    providerProjectId !== ANALYTICS_PROJECT ||
+    !Number.isSafeInteger(priorNanoUSD) ||
+    priorNanoUSD < 595982900 ||
+    !Number.isSafeInteger(batchNanoUSD) ||
+    batchNanoUSD < 0 ||
+    batchNanoUSD + maximum > 900000000 ||
+    priorNanoUSD + batchNanoUSD + maximum > 1500000000 ||
+    !Number.isFinite(checked) ||
+    checked > now ||
+    now - checked > 600000 ||
+    p.model !== 'gpt-5.6-luna' ||
+    p.providerPrerequisitesVerified !== true ||
+    p.capMicros !== 250000000 ||
+    p.maxInputTokens !== 922000 ||
+    p.maxOutputTokens !== 4096 ||
+    p.inputMicrosPerMillion !== 254100000 ||
+    p.outputMicrosPerMillion !== 457380000 ||
+    p.externalProcessingApproved !== true ||
+    p.bindings[0]?.financialWorkId !== 5991 ||
+    p.bindings[0]?.financialActorId !== '5ba99840-d3e9-4761-8986-9d33b13b79a3'
+  )
+    deny();
+}
+export function createLocalAnalyticsDelegation(options, featureKey) {
+  if (!localAnalyticsEnabled(featureKey)) deny();
+  return localDelegation(options, true);
+}
+export function createLocalEvidenceDelegation(options) {
+  return localDelegation(options, false);
+}
+function localDelegation(options, live) {
+  const {
+    source,
+    financial,
+    sourceService,
+    financialService,
+    sourceToken,
+    financialToken,
+    sha,
+    financialActorIds
+  } = options;
+  const target = Object.freeze({
+    source: 'http://127.0.0.1:58293',
+    accounting: live ? ACCOUNTING : 'http://127.0.0.1:58393'
+  });
+  if (
+    process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.SUPABASE_URL ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.NOVELIGHT_LOCAL_EVIDENCE !==
+      (live ? LOCAL_ANALYTICS : 'offline') ||
+    !/^[a-f0-9]{40}$/.test(sha) ||
+    !Array.isArray(financialActorIds) ||
+    financialActorIds.length !== 1 ||
+    !UUID.test(financialActorIds[0]) ||
+    ![sourceToken, financialToken].every(
+      (t) => typeof t === 'string' && /^\S{16,4096}$/.test(t)
+    ) ||
+    sourceToken === financialToken ||
+    [source, sourceService].some((c) => c?.supabaseUrl !== target.source) ||
+    [financial, financialService].some(
+      (c) => c?.supabaseUrl !== target.accounting
+    )
+  )
+    deny();
+  return verifyDelegation({
+    ...options,
+    financialActorIds: [...financialActorIds],
+    now: Date.now,
+    target,
+    kind: live ? LOCAL_ANALYTICS : 'local-evidence-v1',
+    host: undefined,
+    features: live ? ANALYTICS : new Set([...ANALYTICS, 'error-log-summary'])
+  });
+}
+
+function verifyDelegation({
+  source,
+  sourceService,
+  financial,
+  financialService,
+  sourceToken,
+  financialToken,
+  financialActorIds,
+  now,
+  target,
+  kind,
+  features,
+  sha,
+  host
+}) {
   let pinned = null,
     last = null;
   const signed = async (c, token, url) => {
@@ -169,7 +315,7 @@ export function createIsolatedTextDelegation({
         deny();
       const [sc, fc, user, config] = await Promise.all([
         signed(source, sourceToken, target.source),
-        signed(financial, financialToken, ACCOUNTING),
+        signed(financial, financialToken, target.accounting),
         financial.auth.getUser(financialToken),
         financialService.rpc('novelight_ai_trial_scope')
       ]);
@@ -177,13 +323,17 @@ export function createIsolatedTextDelegation({
       if (
         config.error ||
         !p ||
-        p.kind !== 'isolated-text-delegation-v1' ||
+        p.kind !== kind ||
         p.ownerApproved !== true ||
         !['prepare', 'execute'].includes(p.phase) ||
+        ((kind === 'local-evidence-v1' || kind === LOCAL_ANALYTICS) &&
+          (p.phase !== action ||
+            purpose !== 'text' ||
+            p.bindings?.length !== 1)) ||
         p.sourceUrl !== target.source ||
-        p.accountingUrl !== ACCOUNTING ||
-        p.sha !== env.VERCEL_GIT_COMMIT_SHA ||
-        p.previewHost !== env.VERCEL_URL ||
+        p.accountingUrl !== target.accounting ||
+        p.sha !== sha ||
+        p.previewHost !== host ||
         !Number.isFinite(Date.parse(p.issuedAt)) ||
         Date.parse(p.issuedAt) > now() ||
         !Number.isFinite(Date.parse(p.expiresAt)) ||
@@ -198,10 +348,11 @@ export function createIsolatedTextDelegation({
         p.bindings.length > 8
       )
         deny();
+      if (kind === LOCAL_ANALYTICS) checkLocalAdmission(p, featureKey, now());
       const operations = new Set();
       for (const b of p.bindings) {
         if (
-          !FEATURES.has(b.featureKey) ||
+          !features.has(b.featureKey) ||
           !UUID.test(b.sourceActorId || '') ||
           !UUID.test(b.sourceSessionId || '') ||
           !UUID.test(b.financialActorId || '') ||
@@ -258,6 +409,14 @@ export function createIsolatedTextDelegation({
         p.issuedAt,
         p.expiresAt,
         p.phase,
+        ...(kind === LOCAL_ANALYTICS
+          ? [
+              p.priorNanoUSD,
+              p.batchNanoUSD,
+              p.usageCheckedAt,
+              p.providerProjectId
+            ]
+          : []),
         b
       ]);
       if (pinned && pinned !== stamp) deny();

@@ -1,6 +1,10 @@
 // Staging-only composition. No fixture, magic work ID, trial RPC or implicit
 // permission. All sources are the existing audience-specific Readers.
 import { createHash } from 'node:crypto';
+import {
+  LOCAL_ANALYTICS,
+  localAnalyticsEnabled
+} from './isolated-text-delegation.js';
 import { AiReviewError, aiReviewCode } from './context.js';
 import {
   AI_TEXT_CONTRACTS,
@@ -8,6 +12,8 @@ import {
 } from './offline-connected-review.js';
 import {
   createBoundTextProvider,
+  createLocalAnalyticsProvider,
+  createLocalEvidenceProvider,
   createExistingClaimVerifier
 } from './prepublish-trial-provider.js';
 import {
@@ -90,19 +96,94 @@ export function createTextReaders({
   };
 }
 
-export function createTextExecution({
-  enabled = false,
+export function createTextExecution(options) {
+  return composeText(options, false);
+}
+
+// The live process never accepts an injected provider, clock or network adapter.
+export function createLocalAnalyticsExecution({
+  enabled,
   scope,
   readers,
   verifyScope,
   serviceClient,
-  financialClient = serviceClient,
-  provider = null,
   apiKey,
-  fetchImpl = globalThis.fetch,
-  onStage = () => {},
-  now = Date.now
-} = {}) {
+  onStage
+}) {
+  if (
+    scope?.kind !== LOCAL_ANALYTICS ||
+    !localAnalyticsEnabled(scope.featureKey) ||
+    serviceClient?.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
+  )
+    deny();
+  return composeText(
+    {
+      enabled,
+      scope,
+      readers,
+      verifyScope,
+      serviceClient,
+      apiKey,
+      onStage,
+      fetchImpl: (url, options) => {
+        if (
+          url !== 'https://api.openai.com/v1/responses' ||
+          options.method !== 'POST' ||
+          !apiKey
+        )
+          deny();
+        return globalThis.fetch(url, { ...options, redirect: 'error' });
+      }
+    },
+    false,
+    true
+  );
+}
+
+// No key, endpoint, provider or transport can be supplied by the caller.
+export function createLocalEvidenceExecution(options, syntheticAnswer) {
+  if (
+    typeof syntheticAnswer !== 'string' ||
+    options.serviceClient?.supabaseUrl !== 'http://127.0.0.1:58393' ||
+    options.scope?.kind !== 'local-evidence-v1' ||
+    ![
+      'analytics-copilot',
+      'reader-dropoff-analysis',
+      'target-reader-analysis',
+      'author-growth-report',
+      'kpi-anomaly',
+      'error-log-summary'
+    ].includes(options.scope.featureKey) ||
+    process.env.NOVELIGHT_LOCAL_EVIDENCE !== 'offline' ||
+    process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.SUPABASE_URL
+  )
+    deny();
+  return composeText(
+    { ...options, now: Date.now, financialClient: options.serviceClient },
+    { syntheticAnswer }
+  );
+}
+
+function composeText(
+  {
+    enabled = false,
+    scope,
+    readers,
+    verifyScope,
+    serviceClient,
+    financialClient = serviceClient,
+    provider = null,
+    apiKey,
+    fetchImpl = globalThis.fetch,
+    onStage = () => {},
+    now = Date.now
+  } = {},
+  localEvidence,
+  localAnalytics = false
+) {
   if (!enabled) throw Error('AI_DISABLED');
   scope = globalThis.structuredClone(scope);
   if (
@@ -130,21 +211,23 @@ export function createTextExecution({
     onStage,
     now
   });
-  const terminal =
-    provider ||
-    createTrialOpenAiProvider({
-      apiKey,
-      deferEmptyTextReview: true,
-      projectId: scope.providerProjectId,
-      fetchImpl,
-      onReceipt: (raw) => {
-        pendingReceipt = (pendingReceipt || Promise.resolve()).then(() =>
-          recorder.record(raw)
-        );
-        void pendingReceipt.catch((error) => onStage(null, error));
-        return pendingReceipt;
-      }
-    });
+  const onReceipt = (raw) => {
+    pendingReceipt = (pendingReceipt || Promise.resolve()).then(() =>
+      recorder.record(raw)
+    );
+    void pendingReceipt.catch((error) => onStage(null, error));
+    return pendingReceipt;
+  };
+  const terminal = localEvidence
+    ? null
+    : provider ||
+      createTrialOpenAiProvider({
+        apiKey,
+        deferEmptyTextReview: true,
+        projectId: scope.providerProjectId,
+        fetchImpl,
+        onReceipt
+      });
   function checkSelection(request) {
     if (
       request?.featureKey !== scope.featureKey ||
@@ -228,17 +311,31 @@ export function createTextExecution({
       const guarded = {
         async prepareDispatch(args) {
           if (bound) deny();
-          bound = createBoundTextProvider({
+          const options = {
             enabled: true,
             executionApproved: true,
             scope: { ...scope, promptHash: digest([args.system, args.user]) },
             provider: terminal,
-            verifyClaim: createExistingClaimVerifier({
-              serviceClient,
-              trial: false
-            }),
             now
-          });
+          };
+          bound = localAnalytics
+            ? createLocalAnalyticsProvider(options, serviceClient, () =>
+                resolveScope(request, auth)
+              )
+            : localEvidence
+              ? createLocalEvidenceProvider(
+                  options,
+                  serviceClient,
+                  localEvidence.syntheticAnswer,
+                  onReceipt
+                )
+              : createBoundTextProvider({
+                  ...options,
+                  verifyClaim: createExistingClaimVerifier({
+                    serviceClient,
+                    trial: false
+                  })
+                });
           await bound.prepareDispatch(args);
         },
         generate(args) {

@@ -2,6 +2,11 @@
 // No credential, prompt or response is persisted by this module.
 import { createHash } from 'node:crypto';
 import { requireAiFeature } from './registry.js';
+import {
+  LOCAL_ANALYTICS,
+  ANALYTICS_PROJECT,
+  localAnalyticsEnabled
+} from './isolated-text-delegation.js';
 // Limited text rollout only; derived from the existing maximum quote, not FX.
 // A 250JPY reservation and these four atomic SQL caps allow only one pending
 // request. Known settlements consume the same caps before the next admission.
@@ -55,10 +60,18 @@ export function createExistingClaimVerifier({
   serviceClient,
   trial = true
 } = {}) {
+  return claimVerifier(
+    serviceClient,
+    trial,
+    'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
+  );
+}
+
+function claimVerifier(serviceClient, trial, expectedUrl) {
   if (
     typeof serviceClient?.from !== 'function' ||
     typeof serviceClient?.rpc !== 'function' ||
-    serviceClient.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
+    serviceClient.supabaseUrl !== expectedUrl
   )
     throw Error('AI_TRIAL_SCOPE_DENIED');
   return async (s) => {
@@ -108,6 +121,7 @@ export function createExistingClaimVerifier({
           'global_month_cap_micros'
         ].map((k) => Number(settings.data[k]));
         if (
+          s.kind !== LOCAL_ANALYTICS &&
           caps.every(
             (cap) =>
               Number.isSafeInteger(cap) &&
@@ -139,7 +153,12 @@ export function createExistingClaimVerifier({
           pending.error ||
           !Array.isArray(pending.data) ||
           pending.data.length > 2 ||
-          !pending.data.some(isCarriedTextReservation)
+          !pending.data.some(
+            (row) =>
+              isCarriedTextReservation(row) &&
+              (s.kind !== LOCAL_ANALYTICS ||
+                (row.status === 'reserved' && Number(row.charged_micros) === 0))
+          )
         )
           return false;
         return (
@@ -201,7 +220,94 @@ export function createBoundTrialProvider({
   );
 }
 export function createBoundTextProvider(options = {}) {
+  if (options.scope?.kind === LOCAL_ANALYTICS)
+    throw Error('AI_TRIAL_SCOPE_DENIED');
   return createBoundProvider(options, false);
+}
+export function createLocalAnalyticsProvider(options, serviceClient, recheck) {
+  const s = options.scope;
+  if (
+    s?.kind !== LOCAL_ANALYTICS ||
+    !localAnalyticsEnabled(s.featureKey) ||
+    s.providerProjectId !== ANALYTICS_PROJECT ||
+    s.previewHost !== undefined ||
+    s.staging !== undefined ||
+    s.accountingUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co' ||
+    s.capMicros !== 250000000 ||
+    s.maxInputTokens !== 922000 ||
+    s.maxOutputTokens !== 4096 ||
+    typeof recheck !== 'function'
+  )
+    throw Error('AI_TRIAL_SCOPE_DENIED');
+  const verify = createExistingClaimVerifier({ serviceClient, trial: false });
+  return createBoundProvider(
+    {
+      ...options,
+      now: Date.now,
+      verifyClaim: async (scope) => {
+        await recheck();
+        return localAnalyticsEnabled(scope.featureKey) && verify(scope);
+      }
+    },
+    false,
+    true
+  );
+}
+export function createLocalEvidenceProvider(
+  options,
+  serviceClient,
+  syntheticAnswer,
+  onReceipt
+) {
+  const url = 'http://127.0.0.1:58393';
+  if (
+    process.env.NOVELIGHT_LOCAL_EVIDENCE !== 'offline' ||
+    process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.SUPABASE_URL ||
+    process.env.NODE_ENV === 'production' ||
+    options.scope?.previewHost !== undefined ||
+    options.scope?.staging !== undefined ||
+    options.scope?.accountingUrl !== url ||
+    options.scope?.kind !== 'local-evidence-v1'
+  )
+    throw Error('AI_TRIAL_SCOPE_DENIED');
+  if (typeof syntheticAnswer !== 'string' || options.provider)
+    throw Error('AI_TRIAL_SCOPE_DENIED');
+  const provider = {
+    async generate(args) {
+      const { createTrialOpenAiProvider } =
+        await import('./prepublish-trial.js');
+      return createTrialOpenAiProvider({
+        apiKey: 'offline-synthetic',
+        projectId: 'proj_local',
+        deferEmptyTextReview: true,
+        onReceipt,
+        fetchImpl: async () =>
+          new globalThis.Response(
+            JSON.stringify({
+              id: 'resp_local',
+              model: 'gpt-5.6-luna',
+              status: 'completed',
+              service_tier: 'default',
+              usage: { input_tokens: 300, output_tokens: 30 },
+              output_text: syntheticAnswer
+            }),
+            { headers: { 'x-request-id': 'req_local' } }
+          )
+      }).generate(args);
+    }
+  };
+  return createBoundProvider(
+    {
+      ...options,
+      now: Date.now,
+      provider,
+      verifyClaim: claimVerifier(serviceClient, false, url)
+    },
+    false,
+    true
+  );
 }
 function createBoundProvider(
   {
@@ -212,7 +318,8 @@ function createBoundProvider(
     verifyClaim,
     now = Date.now
   },
-  trial
+  trial,
+  localProcess = false
 ) {
   const deny = () => {
     throw Error('AI_TRIAL_SCOPE_DENIED');
@@ -237,8 +344,9 @@ function createBoundProvider(
       (!Number.isSafeInteger(s.workId) || s.workId < 1)) ||
     !/^[a-f0-9]{40}$/.test(s.sha || '') ||
     s.sha !== s.runtimeSha ||
-    !/^novelrise-[a-z0-9-]+\.vercel\.app$/.test(s.previewHost || '') ||
-    s.staging !== 'wmlzjgvxgoyrovdhbqbg' ||
+    (!localProcess &&
+      (!/^novelrise-[a-z0-9-]+\.vercel\.app$/.test(s.previewHost || '') ||
+        s.staging !== 'wmlzjgvxgoyrovdhbqbg')) ||
     (trial
       ? s.featureKey !== 'prepublish-check'
       : requireAiFeature(s.featureKey).key === 'art-generation') ||
