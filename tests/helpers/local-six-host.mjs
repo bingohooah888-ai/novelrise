@@ -14,6 +14,8 @@ import {
   createLocalEvidenceExecution,
   TEXT_TIMING
 } from '../../api/_lib/ai/text-execution.js';
+import { aiReviewCode } from '../../api/_lib/ai/context.js';
+import { AiStorageError } from '../../api/_lib/ai/supabase-store.js';
 import { execFileSync } from 'node:child_process';
 
 // Direct Node invocation only. No listening socket or credential in the page.
@@ -26,6 +28,7 @@ export async function runApprovedAnalytics(
     accountingKey,
     accountingServiceKey,
     apiKey,
+    onStage,
     signal
   },
   body
@@ -75,8 +78,47 @@ export async function runApprovedAnalytics(
       }
     });
   const financialService = client(accounting, accountingServiceKey);
+  // Only fixed labels may cross the process diagnostic boundary.
+  const stages = new Set([
+    'authorization',
+    'reservation',
+    'claim',
+    'provider',
+    'provider_validation',
+    'receipt',
+    'settlement',
+    'finalization',
+    'audit',
+    'validator',
+    'revalidation'
+  ]);
+  let stage = 'authorization',
+    rejected = false;
+  const record = (name, error, elapsed) => {
+    if (typeof onStage !== 'function' || rejected) return;
+    if (stages.has(name)) stage = name;
+    const reason = error
+      ? aiReviewCode(error) ||
+        (error instanceof AiStorageError
+          ? 'AI_STORAGE_UNAVAILABLE'
+          : error.code === 'AI_BUDGET_DENIED'
+            ? 'AI_BUDGET_DENIED'
+            : 'AI_EXECUTION_REJECTED')
+      : undefined;
+    rejected = Boolean(error);
+    try {
+      onStage(
+        stage,
+        reason,
+        Number.isSafeInteger(elapsed) && elapsed >= 0 ? elapsed : undefined
+      );
+    } catch {
+      /* Diagnostics never control execution. */
+    }
+  };
   return review(
     {
+      onStage: record,
       sourceToken,
       financialToken,
       apiKey,
@@ -90,7 +132,10 @@ export async function runApprovedAnalytics(
     body,
     undefined,
     true
-  );
+  ).catch((error) => {
+    record(null, error);
+    throw error;
+  });
 }
 export function runLocalReview(server, body, answer) {
   return review(server, body, answer, false);
