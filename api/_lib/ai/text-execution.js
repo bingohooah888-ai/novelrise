@@ -32,6 +32,7 @@ import {
 } from './offline-selection-review.js';
 import { createOfflineAdminPolicyReader } from './offline-policy-review.js';
 import {
+  prepareOfflineAggregatePrompt,
   createOfflineAdminReportReader,
   createOfflineAdminAbuseReader,
   createOfflineAdminIncidentReader,
@@ -116,6 +117,46 @@ export function createLocalAnalyticsExecution({
     serviceClient?.supabaseUrl !== 'https://wmlzjgvxgoyrovdhbqbg.supabase.co'
   )
     deny();
+  if (scope.featureKey === 'error-log-summary') {
+    const incident = readers.incident;
+    readers = {
+      ...readers,
+      incident: {
+        ...incident,
+        async prepare(...args) {
+          const prepared = await incident.prepare(...args);
+          const end = Math.floor(Date.now() / 86400000) * 86400000;
+          const expected = prepareOfflineAggregatePrompt('error-log-summary', {
+            principal: {
+              id: process.env.NOVELIGHT_LOCAL_INCIDENT_ADMIN_ID,
+              isAdmin: true
+            },
+            days: 1,
+            rows: [
+              {
+                service: 'thumbnail-render',
+                failureClass: 'render_failed',
+                count: 1
+              }
+            ]
+          });
+          // Bind both the entire outgoing prompt and the completed UTC day.
+          if (
+            prepared.prompt.system !== expected.prompt.system ||
+            prepared.prompt.user !== expected.prompt.user ||
+            prepared.requestHash !==
+              digest([
+                expected.requestHash,
+                new Date(end - 86400000).toISOString(),
+                new Date(end).toISOString()
+              ])
+          )
+            deny();
+          return prepared;
+        }
+      }
+    };
+  }
   return composeText(
     {
       enabled,

@@ -141,7 +141,10 @@ export function createIsolatedTextDelegation({
 }
 
 // Process-only. No HTTP route selects either mode.
+export const isIsolatedTextFeature = (key) => FEATURES.has(key);
+const INCIDENT = 'error-log-summary';
 const ANALYTICS = new Set([
+  INCIDENT,
   'analytics-copilot',
   'reader-dropoff-analysis',
   'target-reader-analysis',
@@ -166,7 +169,9 @@ export function localAnalyticsEnabled(featureKey) {
       'NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED',
       'NOVELIGHT_AI_020705_ONE_SHOT_ENABLED'
     ].every((k) => e[k] === 'false') &&
-    ANALYTICS.has(featureKey)
+    ANALYTICS.has(featureKey) &&
+    (featureKey !== INCIDENT ||
+      UUID.test(e.NOVELIGHT_LOCAL_INCIDENT_ADMIN_ID || ''))
   );
 }
 // Integer nano-USD. These are minima for the existing 50 rows and the
@@ -250,7 +255,7 @@ function localDelegation(options, live) {
     target,
     kind: live ? LOCAL_ANALYTICS : 'local-evidence-v1',
     host: undefined,
-    features: live ? ANALYTICS : new Set([...ANALYTICS, 'error-log-summary'])
+    features: live ? ANALYTICS : new Set([...ANALYTICS, ...FEATURES])
   });
 }
 
@@ -349,6 +354,45 @@ function verifyDelegation({
       )
         deny();
       if (kind === LOCAL_ANALYTICS) checkLocalAdmission(p, featureKey, now());
+      if (kind === LOCAL_ANALYTICS && featureKey === INCIDENT) {
+        const expectedDay = new Date(now() - 86400000)
+          .toISOString()
+          .slice(0, 10);
+        if (
+          p.bindings[0]?.sourceActorId !==
+            process.env.NOVELIGHT_LOCAL_INCIDENT_ADMIN_ID ||
+          p.bindings[0]?.sourceRole !== 'admin' ||
+          p.bindings[0]?.sourceWorkId !== null ||
+          p.incidentUtcDay !== expectedDay ||
+          p.batchNanoUSD < 679400 ||
+          hash(selection) !== hash({ days: 1 })
+        )
+          deny();
+      }
+      // Isolated local fixtures may prepare only, with distinct pinned principals.
+      if (kind === 'local-evidence-v1' && FEATURES.has(featureKey)) {
+        const actors = {
+          reader: process.env.NOVELIGHT_LOCAL_READER_ID,
+          author: process.env.NOVELIGHT_LOCAL_AUTHOR_ID,
+          admin: process.env.NOVELIGHT_LOCAL_ADMIN_ID
+        };
+        const ids = Object.values(actors);
+        if (
+          process.env.NOVELIGHT_LOCAL_EVIDENCE !== 'offline' ||
+          process.env.NODE_ENV === 'staging' ||
+          process.env.NOVELIGHT_STAGING_SUPABASE_URL ||
+          process.env.NOVELIGHT_AI_ENABLED !== 'false' ||
+          process.env.NOVELIGHT_AI_REVIEW_ENABLED !== 'false' ||
+          process.env.NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED !== 'false' ||
+          process.env.NOVELIGHT_AI_020705_ONE_SHOT_ENABLED !== 'false' ||
+          action !== 'prepare' ||
+          p.bindings[0]?.sourceHash !== null ||
+          !ids.every((id) => UUID.test(id || '')) ||
+          new Set(ids.map((id) => id.toLowerCase())).size !== 3 ||
+          actors[requireAiFeature(featureKey).audience] !== sc.sub
+        )
+          deny();
+      }
       const operations = new Set();
       for (const b of p.bindings) {
         if (
@@ -413,6 +457,7 @@ function verifyDelegation({
           ? [
               p.priorNanoUSD,
               p.batchNanoUSD,
+              ...(featureKey === INCIDENT ? [p.incidentUtcDay] : []),
               p.usageCheckedAt,
               p.providerProjectId
             ]

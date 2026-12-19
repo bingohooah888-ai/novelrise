@@ -1,6 +1,8 @@
 // Node process only. The browser supplies a selection, never a principal or policy.
+import { createOfflineConnectedReview } from '../../api/_lib/ai/offline-connected-review.js';
 import { createClient } from '@supabase/supabase-js';
 import {
+  isIsolatedTextFeature,
   createLocalEvidenceDelegation,
   createLocalAnalyticsDelegation,
   LOCAL_ANALYTICS,
@@ -241,9 +243,6 @@ async function review(server, body, answer, live) {
     serviceClient: live ? d.financialService : server.ledger,
     onStage: server.onStage
   };
-  const runtime = live
-    ? createLocalAnalyticsExecution({ ...options, apiKey: server.apiKey })
-    : createLocalEvidenceExecution(options, JSON.stringify(answer));
   const auth = admin
     ? {
         req: {
@@ -263,6 +262,39 @@ async function review(server, body, answer, live) {
         }
       }
     : { token: server.sourceToken };
+  if (!live && isIsolatedTextFeature(featureKey)) {
+    if (action !== 'prepare' || server.apiKey || b.sourceHash !== null)
+      throw Error('AI_ACCESS_DENIED');
+    const remaining = scope.prepareDeadlineMs - Date.now();
+    if (remaining <= 0) throw Error('AI_EXECUTION_INTERRUPTED');
+    let timer;
+    try {
+      return await Promise.race([
+        (async () => {
+          const { requestHash } = await createOfflineConnectedReview(
+            readers
+          ).prepare(request, auth);
+          await verifyScope();
+          return {
+            featureKey,
+            operationId: b.operationId,
+            sourceHash: requestHash
+          };
+        })(),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(Error('AI_EXECUTION_INTERRUPTED')),
+            remaining
+          );
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const runtime = live
+    ? createLocalAnalyticsExecution({ ...options, apiKey: server.apiKey })
+    : createLocalEvidenceExecution(options, JSON.stringify(answer));
   if (action === 'prepare') {
     const prepared = await runtime.prepare(request, auth);
     if (b.sourceHash !== null && b.sourceHash !== prepared.sourceHash)
