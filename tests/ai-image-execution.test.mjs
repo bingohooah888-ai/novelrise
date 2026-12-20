@@ -685,7 +685,7 @@ test('image scope binds two sessions, one author, one operation, current spend a
     singleImageException: true,
     capMicros: 250000000,
     priorNanoUSD: 595982900,
-    batchNanoUSD: 20864400,
+    batchNanoUSD: 27827400,
     usageCheckedAt: new Date(now).toISOString(),
     providerPrerequisitesVerified: true
   };
@@ -745,6 +745,7 @@ test('image scope binds two sessions, one author, one operation, current spend a
   for (const [obj, key, value] of [
     [p, 'batchNanoUSD', 0],
     [p, 'batchNanoUSD', 13901400],
+    [p, 'batchNanoUSD', 20864400],
     [p, 'singleImageException', false],
     [p, 'providerPrerequisitesVerified', false],
     [b, 'sourceSessionId', OP],

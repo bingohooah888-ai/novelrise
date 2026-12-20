@@ -245,8 +245,8 @@ function imageAdmission(p, featureKey, now) {
     p.singleImageException !== true ||
     p.capMicros !== 250000000 ||
     p.priorNanoUSD !== 595982900 ||
-    p.batchNanoUSD !== 20864400 ||
-    p.priorNanoUSD + p.batchNanoUSD !== 616847300 ||
+    p.batchNanoUSD !== 27827400 ||
+    p.priorNanoUSD + p.batchNanoUSD !== 623810300 ||
     !Number.isFinite(checked) ||
     checked > now ||
     now - checked > 600000 ||
