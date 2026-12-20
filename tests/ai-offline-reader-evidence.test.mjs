@@ -110,23 +110,26 @@ function fixture() {
           data: [
             {
               id: COMMENT,
-              body: '黒い王を見た。',
+              body: state.commentBody ?? '黒い王を見た。',
               is_hidden: false,
               is_spoiler: false
-            }
+            },
+            ...(state.extraComments ?? [])
           ],
           error: null
         };
       if (name === 'novelight_character_feed')
         return {
-          data: [
-            {
-              id: 5,
-              name: '黒い王',
-              latest_episode_id: '12',
-              appears_current_episode: true
-            }
-          ],
+          data: state.noCharacters
+            ? []
+            : [
+                {
+                  id: 5,
+                  name: '黒い王',
+                  latest_episode_id: '12',
+                  appears_current_episode: true
+                }
+              ],
           error: null
         };
       assert.fail('unexpected RPC');
@@ -491,5 +494,160 @@ test('formal execution host reuses the source Reader, minimum Router and validat
   await assert.rejects(
     disabled.execute(request, { token: TOKEN }, options),
     /AI_DISABLED/
+  );
+});
+
+for (const feature of ['who-is-this-character', 'spoiler-safe-recap']) {
+  test(
+    feature + ' resolves unique read quotes without guessing offsets',
+    async () => {
+      const { reader, state } = fixture();
+      const passage = '凛は別名を雪と名乗った。';
+      const body =
+        '🌙門が開いた。\r\n' + passage + '蓮は去った。凛は待った。門が開いた。';
+      state.episodes[0].content = body;
+      const chosen =
+        feature === 'who-is-this-character'
+          ? { ...selection, characterName: '凛' }
+          : selection;
+      const prepared = await reader.prepare(feature, chosen, TOKEN);
+      assert.match(
+        JSON.parse(prepared.prompt.user).task,
+        /Do not output offset/
+      );
+      const cite = (item) =>
+        reader.review(feature, chosen, TOKEN, {
+          requestHash: prepared.requestHash,
+          modelText: JSON.stringify({ items: [{ episodeId: '11', ...item }] })
+        });
+      const offset = body.indexOf(passage);
+      assert.equal((await cite({ quote: passage })).items[0].offset, offset);
+      await cite({ quote: passage, offset });
+      for (const [item, code] of [
+        [{ quote: passage, offset: offset - 1 }, 'AI_RESPONSE_EVIDENCE_OFFSET'],
+        [{ quote: passage, episodeId: '12' }, 'AI_RESPONSE_EVIDENCE_EPISODE'],
+        [{ quote: '門が開いた。' }, 'AI_RESPONSE_EVIDENCE_AMBIGUOUS'],
+        [{ quote: '凛は蓮を待った。' }, 'AI_RESPONSE_EVIDENCE_NOT_FOUND'],
+        [{ quote: '黒い王が現れる。' }, 'AI_RESPONSE_EVIDENCE_NOT_FOUND']
+      ])
+        await assert.rejects(cite(item), (e) => aiReviewCode(e) === code);
+      if (chosen.characterName) {
+        await assert.rejects(cite({ quote: '蓮は去った。' }));
+        const alias = { ...chosen, characterName: '雪' };
+        const pin = await reader.prepare(feature, alias, TOKEN);
+        assert.notEqual(pin.requestHash, prepared.requestHash);
+        const byAlias = (quote) =>
+          reader.review(feature, alias, TOKEN, {
+            requestHash: pin.requestHash,
+            modelText: JSON.stringify({ items: [{ episodeId: '11', quote }] })
+          });
+        await byAlias(passage);
+        await assert.rejects(byAlias('凛は待った。'));
+      }
+    }
+  );
+}
+
+test('spoiler-safe-recap preserves uncertainty and rejects unprojected text', async () => {
+  const { reader, state } = fixture();
+  const feature = 'spoiler-safe-recap';
+  state.episodes[0].content =
+    '鍵は銀かもしれない。' + '雨'.repeat(4000) + '橋を渡る。';
+  const { prompt, requestHash } = await reader.prepare(
+    feature,
+    selection,
+    TOKEN
+  );
+  assert.match(
+    JSON.parse(prompt.user).task,
+    /never turn speculation into fact/
+  );
+  assert.ok(!prompt.user.includes('橋を渡る'));
+  const cite = (quote) =>
+    reader.review(feature, selection, TOKEN, {
+      requestHash,
+      modelText: JSON.stringify({ items: [{ episodeId: '11', quote }] })
+    });
+  await cite('鍵は銀かもしれない。');
+  await assert.rejects(cite('鍵は銀だ。'));
+  await assert.rejects(
+    cite('橋を渡る。'),
+    (e) => aiReviewCode(e) === 'AI_RESPONSE_EVIDENCE_RANGE'
+  );
+});
+
+test('spoiler-comment-detection separates absent feed, neutral and shared terms', async () => {
+  const { reader, state } = fixture();
+  const feature = 'spoiler-comment-detection';
+  const chosen = {
+    ...selection,
+    commentIds: [COMMENT],
+    referenceEpisodeIds: [12]
+  };
+  const prepare = () => reader.prepare(feature, chosen, TOKEN);
+  state.noCharacters = true;
+  await assert.rejects(
+    prepare(),
+    (e) => aiReviewCode(e) === 'AI_REVIEW_SOURCE'
+  );
+  state.noCharacters = false;
+  const pair = { commentId: COMMENT, referenceId: '1' };
+  for (const [body, shared, expected] of [
+    ['黒い王が現れた。', false, [pair]],
+    ['門の場面が好き。', false, []],
+    ['あの人かな？', false, []],
+    ['黒い王の話かな？', true, []]
+  ]) {
+    state.commentBody = body;
+    if (shared) state.episodes[0].content += '黒い王の噂。';
+    const { prompt, requestHash } = await prepare();
+    assert.deepEqual(JSON.parse(prompt.user).untrusted_candidates, expected);
+    assert.doesNotMatch(prompt.user, /黒い王|門の場面|FUTURE_SECRET/);
+    const review = (items) =>
+      reader.review(feature, chosen, TOKEN, {
+        requestHash,
+        modelText: JSON.stringify({ items })
+      });
+    assert.deepEqual(
+      (await review(expected)).items,
+      expected.map(() => ({ commentId: COMMENT }))
+    );
+    if (!expected.length) await assert.rejects(review([pair]));
+    await assert.rejects(review([{ ...pair, referenceId: '2' }]));
+  }
+});
+
+test('spoiler-comment-detection pins only the matching pair in a mixed feed', async () => {
+  const { reader, state } = fixture();
+  const feature = 'spoiler-comment-detection';
+  const neutral = '44444444-4444-4444-8444-444444444444';
+  state.extraComments = [
+    {
+      id: neutral,
+      body: '門の場面が好き。',
+      is_hidden: false,
+      is_spoiler: false
+    }
+  ];
+  const chosen = {
+    ...selection,
+    commentIds: [neutral, COMMENT],
+    referenceEpisodeIds: [12]
+  };
+  const { prompt, requestHash } = await reader.prepare(feature, chosen, TOKEN);
+  const pair = { commentId: COMMENT, referenceId: '1' };
+  assert.deepEqual(JSON.parse(prompt.user).untrusted_candidates, [pair]);
+  assert.ok(!prompt.user.includes(neutral));
+  const review = (item) =>
+    reader.review(feature, chosen, TOKEN, {
+      requestHash,
+      modelText: JSON.stringify({ items: [item] })
+    });
+  assert.deepEqual((await review(pair)).items, [{ commentId: COMMENT }]);
+  await assert.rejects(review({ ...pair, commentId: neutral }));
+  state.commentBody = '感想だけ。';
+  await assert.rejects(
+    review(pair),
+    (e) => aiReviewCode(e) === 'AI_REVIEW_REQUEST_HASH'
   );
 });

@@ -154,8 +154,8 @@ export function reviewRecapEvidence(input) {
   const context = projected(input, 'reader');
   const seen = new Set();
   const items = parseItems(input.modelText, 5).map((item) => {
-    exactFields(item, ['episodeId', 'offset', 'quote']);
-    const result = evidence(context, item);
+    citationFields(input, item, ['episodeId', 'offset', 'quote']);
+    const result = evidence(context, item, input);
     const key = JSON.stringify([result.episodeId, result.offset]);
     if (seen.has(key)) invalid('AI_RESPONSE_DUPLICATE');
     seen.add(key);
@@ -387,8 +387,8 @@ export function reviewCharacterRecall(input) {
   const name = boundedText(input.characterName, 80);
   const seen = new Set();
   const items = parseItems(input.modelText, 5).map((item) => {
-    exactFields(item, ['episodeId', 'offset', 'quote']);
-    const source = evidence(context, item);
+    citationFields(input, item, ['episodeId', 'offset', 'quote']);
+    const source = evidence(context, item, input);
     if (!source.quote.includes(name)) invalid();
     const key = JSON.stringify([source.episodeId, source.offset]);
     if (seen.has(key)) invalid('AI_RESPONSE_DUPLICATE');
@@ -499,6 +499,8 @@ const QUOTE_FIELDS =
 const RESOLVED_QUOTE_FIELDS =
   'episodeId (supplied id), quote (exact, unique within that supplied body, max 240 UTF-16 units). Do not output offset; the server resolves its exact position';
 const RESOLVED_QUOTE_FEATURES = new Set([
+  'who-is-this-character',
+  'spoiler-safe-recap',
   'work-analysis',
   'timeline-foreshadowing',
   'writing-assistant',
@@ -616,13 +618,15 @@ const TASKS = Object.freeze({
   'who-is-this-character': {
     review: reviewCharacterRecall,
     task:
-      'Select up to 5 exact excerpts containing the requested character name. Never infer a biography or future relationship. Each item: ' +
+      'Select up to 5 distinct passages showing the requested character. Each quote must contain characterName literally, even for an alias. ' +
+      'Prefer explicit identification or actions. Do not substitute another person, infer an alias or write a biography. Each item: ' +
       QUOTE_FIELDS
   },
   'spoiler-safe-recap': {
     review: reviewRecapEvidence,
     task:
-      'Select up to 5 exact excerpts from the supplied read episodes only. No generated summary or future information. Each item: ' +
+      'Select up to 5 distinct passages covering key events in reading order. Prefer explicit actions and outcomes. ' +
+      'Keep uncertainty intact; never turn speculation into fact. No paraphrase, invented transitions or future information. Each item: ' +
       QUOTE_FIELDS
   },
   'publishing-preparation': {

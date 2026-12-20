@@ -183,6 +183,9 @@ function spoilerSources(input) {
     if (row.visible !== true || source.has(authorCommentId(row.id))) invalid();
     source.set(row.id, text(row.body, 4000));
   }
+  const readEpisodes = input.episodes.filter((row) =>
+    completed.has(String(row.id))
+  );
   const ref = new Map();
   const referenceIds = new Set();
   for (const row of references) {
@@ -207,6 +210,8 @@ function spoilerSources(input) {
     }
     if (!Number.isSafeInteger(episode.order_index)) invalid();
     if (!completed.has(episodeId) && episode.order_index > maxRead) {
+      // A name already present in a supplied read episode is not future-only.
+      if (readEpisodes.some((row) => row.content.includes(term))) continue;
       ref.set(refId, term);
     }
   }
@@ -248,6 +253,8 @@ function prepareComment(feature, input) {
     });
     const request = { ...input, expectedHash };
     const { source, ref } = spoilerSources(request);
+    // Missing character-feed evidence is not a negative classification.
+    if (!request.references.length) invalid('AI_REVIEW_SOURCE');
     const pairs = [];
     for (const [commentId, body] of source) {
       for (const [referenceId, term] of ref) {
@@ -262,7 +269,9 @@ function prepareComment(feature, input) {
         'No plot details or automatic actions.',
       user: JSON.stringify({
         task:
-          'Select up to 12 supplied candidate pairs for warning review. ' +
+          'Each pair is an exact term match already checked against a later episode. ' +
+          'Copy every supplied pair once, in order, up to 12, for human review only. ' +
+          'Never invent or recombine IDs. Return an empty items array only for empty input. ' +
           'Return {"items":[{"commentId":"...","referenceId":"..."}]}.',
         untrusted_candidates: pairs
       })
