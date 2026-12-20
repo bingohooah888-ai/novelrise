@@ -278,7 +278,7 @@ const reviewed = {
   ranges: [{ offset: 0, length: excerpt.length }],
   privacyReviewed: true
 };
-for (const [feature, role, selection] of [
+const isolatedCases = [
   ['who-is-this-character', 'reader', { ...read, characterName: '凛' }],
   ['spoiler-safe-recap', 'reader', read],
   ['spoiler-safe-glossary', 'reader', read],
@@ -291,7 +291,8 @@ for (const [feature, role, selection] of [
   ['comment-reply-assistant', 'author', { novelId, commentId }],
   ['comment-moderation', 'admin', { commentId, ...reviewed }],
   ['policy-risk-review', 'admin', { episodeId: '801', ...reviewed }]
-])
+];
+for (const [feature, role, selection] of isolatedCases)
   test('local isolated prepare only: ' + feature, async () => {
     const saved = process.env;
     try {
@@ -418,6 +419,75 @@ for (const [feature, role, selection] of [
       assert.equal(state.ledger, null);
       process.env.NOVELIGHT_LOCAL_EVIDENCE = LOCAL_ANALYTICS;
       assert.equal(localAnalyticsEnabled(feature), false);
+    } finally {
+      process.env = saved;
+    }
+  });
+
+for (const [feature, role, selection] of isolatedCases)
+  test('isolated live pin: ' + feature, async () => {
+    const saved = process.env;
+    try {
+      process.env = {
+        ...switches,
+        NOVELIGHT_LOCAL_EVIDENCE: LOCAL_ANALYTICS,
+        NOVELIGHT_LOCAL_ISOLATED_FEATURE: feature
+      };
+      const others = [financialActor, commentId];
+      for (const r of ['reader', 'author', 'admin'])
+        process.env['NOVELIGHT_LOCAL_' + r.toUpperCase() + '_ID'] =
+          r === role ? sourceActor : others.pop();
+      const { server, grant, body, binding, state } = fixture(
+        feature,
+        role,
+        selection,
+        true
+      );
+      Object.assign(grant, {
+        isolatedFeature: feature,
+        providerProjectId: ANALYTICS_PROJECT,
+        providerPrerequisitesVerified: true,
+        priorNanoUSD: 595982900,
+        batchNanoUSD: 928400,
+        usageCheckedAt: new Date().toISOString(),
+        model: 'gpt-5.6-luna',
+        capMicros: 250000000,
+        maxInputTokens: 922000,
+        maxOutputTokens: 4096,
+        inputMicrosPerMillion: 254100000,
+        outputMicrosPerMillion: 457380000,
+        externalProcessingApproved: true
+      });
+      const verify = async () =>
+        createLocalAnalyticsDelegation(server, feature).verify(body);
+      await verify();
+      grant.phase = body.action = 'execute';
+      body.operationId = binding.operationId;
+      body.sourceHash = binding.sourceHash = hash(selection);
+      await verify();
+      const other = isolatedCases.find(([key]) => key !== feature)[0];
+      assert.equal(localAnalyticsEnabled(other), false);
+      for (const [obj, key, value] of [
+        [grant, 'isolatedFeature', undefined],
+        [grant, 'isolatedFeature', other],
+        [grant, 'batchNanoUSD', 928399],
+        [grant, 'batchNanoUSD', 384789001],
+        [body, 'sourceHash', hash(null)],
+        [body, 'operationId', commentId],
+        [binding, 'selectionHash', hash(null)],
+        [binding, 'sourceRole', role === 'admin' ? 'reader' : 'admin'],
+        [process.env, 'NOVELIGHT_LOCAL_ISOLATED_FEATURE', other],
+        [process.env, 'NOVELIGHT_LOCAL_ISOLATED_FEATURE', undefined],
+        [process.env, 'NOVELIGHT_LOCAL_' + role.toUpperCase() + '_ID', commentId],
+        [process.env, 'VERCEL', '1']
+      ]) {
+        const before = obj[key];
+        obj[key] = value;
+        await assert.rejects(verify, /AI_ISOLATED_DELEGATION_DENIED/);
+        obj[key] = before;
+      }
+      assert.equal(state.posts, 0);
+      assert.equal(state.ledger, null);
     } finally {
       process.env = saved;
     }

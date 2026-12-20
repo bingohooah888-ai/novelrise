@@ -169,7 +169,10 @@ export function localAnalyticsEnabled(featureKey) {
       'NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED',
       'NOVELIGHT_AI_020705_ONE_SHOT_ENABLED'
     ].every((k) => e[k] === 'false') &&
-    ANALYTICS.has(featureKey) &&
+    (e.NOVELIGHT_LOCAL_ISOLATED_FEATURE === undefined
+      ? ANALYTICS.has(featureKey)
+      : FEATURES.has(featureKey) &&
+        e.NOVELIGHT_LOCAL_ISOLATED_FEATURE === featureKey) &&
     (featureKey !== INCIDENT ||
       UUID.test(e.NOVELIGHT_LOCAL_INCIDENT_ADMIN_ID || ''))
   );
@@ -207,12 +210,12 @@ function checkLocalAdmission(p, featureKey, now) {
 }
 export function createLocalAnalyticsDelegation(options, featureKey) {
   if (!localAnalyticsEnabled(featureKey)) deny();
-  return localDelegation(options, true);
+  return localDelegation(options, true, featureKey);
 }
 export function createLocalEvidenceDelegation(options) {
   return localDelegation(options, false);
 }
-function localDelegation(options, live) {
+function localDelegation(options, live, featureKey) {
   const {
     source,
     financial,
@@ -255,7 +258,7 @@ function localDelegation(options, live) {
     target,
     kind: live ? LOCAL_ANALYTICS : 'local-evidence-v1',
     host: undefined,
-    features: live ? ANALYTICS : new Set([...ANALYTICS, ...FEATURES])
+    features: live ? new Set([featureKey]) : new Set([...ANALYTICS, ...FEATURES])
   });
 }
 
@@ -369,8 +372,11 @@ function verifyDelegation({
         )
           deny();
       }
-      // Isolated local fixtures may prepare only, with distinct pinned principals.
-      if (kind === 'local-evidence-v1' && FEATURES.has(featureKey)) {
+      // Offline stays prepare-only. Live requires an independent owner pin.
+      if (
+        (kind === 'local-evidence-v1' || kind === LOCAL_ANALYTICS) &&
+        FEATURES.has(featureKey)
+      ) {
         const actors = {
           reader: process.env.NOVELIGHT_LOCAL_READER_ID,
           author: process.env.NOVELIGHT_LOCAL_AUTHOR_ID,
@@ -378,15 +384,19 @@ function verifyDelegation({
         };
         const ids = Object.values(actors);
         if (
-          process.env.NOVELIGHT_LOCAL_EVIDENCE !== 'offline' ||
+          (kind === LOCAL_ANALYTICS
+            ? p.isolatedFeature !== featureKey ||
+              p.batchNanoUSD < 928400 ||
+              ids.some((id) => id?.toLowerCase() === fc.sub.toLowerCase())
+            : process.env.NOVELIGHT_LOCAL_EVIDENCE !== 'offline' ||
+              action !== 'prepare') ||
+          (action === 'prepare' && p.bindings[0]?.sourceHash !== null) ||
           process.env.NODE_ENV === 'staging' ||
           process.env.NOVELIGHT_STAGING_SUPABASE_URL ||
           process.env.NOVELIGHT_AI_ENABLED !== 'false' ||
           process.env.NOVELIGHT_AI_REVIEW_ENABLED !== 'false' ||
           process.env.NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED !== 'false' ||
           process.env.NOVELIGHT_AI_020705_ONE_SHOT_ENABLED !== 'false' ||
-          action !== 'prepare' ||
-          p.bindings[0]?.sourceHash !== null ||
           !ids.every((id) => UUID.test(id || '')) ||
           new Set(ids.map((id) => id.toLowerCase())).size !== 3 ||
           actors[requireAiFeature(featureKey).audience] !== sc.sub
