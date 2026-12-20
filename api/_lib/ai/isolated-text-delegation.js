@@ -215,7 +215,53 @@ export function createLocalAnalyticsDelegation(options, featureKey) {
 export function createLocalEvidenceDelegation(options) {
   return localDelegation(options, false);
 }
-function localDelegation(options, live, featureKey) {
+
+const IMAGE = 'local-image-one-shot';
+export function createLocalImageDelegation(options) {
+  return localDelegation(options, true, 'art-generation', true);
+}
+
+function imageAdmission(p, featureKey, now) {
+  const e = process.env,
+    b = p.bindings[0];
+  const checked = Date.parse(p.usageCheckedAt);
+  if (
+    featureKey !== 'art-generation' ||
+    e.NOVELIGHT_LOCAL_EVIDENCE !== IMAGE ||
+    e.VERCEL ||
+    e.VERCEL_ENV ||
+    e.SUPABASE_URL ||
+    e.NOVELIGHT_STAGING_SUPABASE_URL ||
+    ['production', 'staging'].includes(e.NODE_ENV) ||
+    ![
+      'ENABLED',
+      'REVIEW_ENABLED',
+      'ADMIN_PREVIEW_ENABLED',
+      '020705_ONE_SHOT_ENABLED'
+    ].every((k) => e['NOVELIGHT_AI_' + k] === 'false') ||
+    p.providerProjectId !== ANALYTICS_PROJECT ||
+    p.model !== 'gpt-image-2.5-sunburst-2026-09-08' ||
+    p.externalProcessingApproved !== true ||
+    p.singleImageException !== true ||
+    p.capMicros !== 250000000 ||
+    p.priorNanoUSD !== 595982900 ||
+    p.batchNanoUSD !== 13901400 ||
+    p.priorNanoUSD + p.batchNanoUSD !== 609884300 ||
+    !Number.isFinite(checked) ||
+    checked > now ||
+    now - checked > 600000 ||
+    !b ||
+    b.sourceActorId !== e.NOVELIGHT_LOCAL_AUTHOR_ID ||
+    b.operationId !== e.NOVELIGHT_IMAGE_OPERATION_ID ||
+    b.financialActorId !== '5ba99840-d3e9-4761-8986-9d33b13b79a3' ||
+    b.financialWorkId !== 5991 ||
+    b.sourceWorkId === null ||
+    (p.phase === 'execute' && p.providerPrerequisitesVerified !== true)
+  )
+    deny();
+}
+function localDelegation(options, live, featureKey, image = false) {
+  const kind = image ? IMAGE : live ? LOCAL_ANALYTICS : 'local-evidence-v1';
   const {
     source,
     financial,
@@ -235,8 +281,7 @@ function localDelegation(options, live, featureKey) {
     process.env.VERCEL_ENV ||
     process.env.SUPABASE_URL ||
     process.env.NODE_ENV === 'production' ||
-    process.env.NOVELIGHT_LOCAL_EVIDENCE !==
-      (live ? LOCAL_ANALYTICS : 'offline') ||
+    process.env.NOVELIGHT_LOCAL_EVIDENCE !== (live ? kind : 'offline') ||
     !/^[a-f0-9]{40}$/.test(sha) ||
     !Array.isArray(financialActorIds) ||
     financialActorIds.length !== 1 ||
@@ -256,9 +301,11 @@ function localDelegation(options, live, featureKey) {
     financialActorIds: [...financialActorIds],
     now: Date.now,
     target,
-    kind: live ? LOCAL_ANALYTICS : 'local-evidence-v1',
+    kind,
     host: undefined,
-    features: live ? new Set([featureKey]) : new Set([...ANALYTICS, ...FEATURES])
+    features: live
+      ? new Set([featureKey])
+      : new Set([...ANALYTICS, ...FEATURES])
   });
 }
 
@@ -334,7 +381,9 @@ function verifyDelegation({
         p.kind !== kind ||
         p.ownerApproved !== true ||
         !['prepare', 'execute'].includes(p.phase) ||
-        ((kind === 'local-evidence-v1' || kind === LOCAL_ANALYTICS) &&
+        ((kind === IMAGE ||
+          kind === 'local-evidence-v1' ||
+          kind === LOCAL_ANALYTICS) &&
           (p.phase !== action ||
             purpose !== 'text' ||
             p.bindings?.length !== 1)) ||
@@ -356,6 +405,7 @@ function verifyDelegation({
         p.bindings.length > 8
       )
         deny();
+      if (kind === IMAGE) imageAdmission(p, featureKey, now());
       if (kind === LOCAL_ANALYTICS) checkLocalAdmission(p, featureKey, now());
       if (kind === LOCAL_ANALYTICS && featureKey === INCIDENT) {
         const expectedDay = new Date(now() - 86400000)
@@ -463,6 +513,7 @@ function verifyDelegation({
         p.issuedAt,
         p.expiresAt,
         p.phase,
+        ...(kind === IMAGE ? [hash(p)] : []),
         ...(kind === LOCAL_ANALYTICS
           ? [
               p.priorNanoUSD,

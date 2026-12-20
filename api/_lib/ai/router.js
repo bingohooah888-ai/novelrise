@@ -52,7 +52,8 @@ export function createAiRouter({
   now = Date.now,
   onStage = () => {},
   timing = null,
-  review = null
+  review = null,
+  imageReview = null
 }) {
   if (
     typeof authorize !== 'function' ||
@@ -64,6 +65,7 @@ export function createAiRouter({
     !providers ||
     !routes ||
     (review !== null && typeof review !== 'function') ||
+    (imageReview !== null && typeof imageReview !== 'function') ||
     (prelimited &&
       (prelimited !== true ||
         typeof budget.claim !== 'function' ||
@@ -88,6 +90,12 @@ export function createAiRouter({
   }) {
     principal = globalThis.structuredClone(principal);
     readerScope = globalThis.structuredClone(readerScope);
+    // Only the unmounted, server-composed image candidate can opt in. Text
+    // hosts retain their existing image denial and never receive image bytes.
+    const imageExecution =
+      feature.key === 'art-generation' &&
+      timing?.profile === 'image' &&
+      imageReview !== null;
     if (
       typeof principal.id !== 'string' ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -100,7 +108,7 @@ export function createAiRouter({
         operationId
       ) ||
       Buffer.byteLength(JSON.stringify(readerScope)) > 4096 ||
-      feature.key === 'art-generation' ||
+      (feature.key === 'art-generation' && !imageExecution) ||
       (signal && !(signal instanceof globalThis.AbortSignal))
     ) {
       throw new AiRouterError('AI_INVALID_INPUT');
@@ -118,15 +126,21 @@ export function createAiRouter({
     );
     const expires = Date.parse(route.priceValidUntil);
     const started = now();
-    // Only the server-composed general text host opts into these finite limits.
-    // Trial and other existing routes retain the30s/75s ceilings.
-    const generalTextTiming = timing?.profile === 'text';
+    // Only dedicated text and image hosts opt into these finite limits.
+    // Other routes retain their 30s/75s ceilings.
+    const generalTextTiming = timing?.profile === 'text' || imageExecution;
     if (
       !Number.isSafeInteger(started) ||
       !Number.isFinite(expires) ||
       expires <= started ||
       expires - started > 86400000 ||
-      route.provider !== 'openai' ||
+      (imageExecution
+        ? route.provider !== 'openai' ||
+          route.model !== 'gpt-image-2.5-sunburst-2026-09-08' ||
+          route.maxInputTokens !== 8192 ||
+          route.maxOutputTokens !== 4096 ||
+          route.reservationMicros !== 250000000
+        : route.provider !== 'openai') ||
       route.inputMicrosPerMillion < 1 ||
       route.outputMicrosPerMillion < 1 ||
       route.maxOutputTokens < 16 ||
@@ -159,8 +173,14 @@ export function createAiRouter({
         throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
       return Number(value);
     };
-    const ceilingMicros = price(tokenCeiling, route.maxOutputTokens);
+    // Image thresholds bound local acceptance only. Reserve the full operator allowance.
+    const calculatedCeiling = price(tokenCeiling, route.maxOutputTokens);
+    const ceilingMicros = imageExecution
+      ? route.reservationMicros
+      : calculatedCeiling;
     if (ceilingMicros < 1 || ceilingMicros > 10000000000)
+      throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
+    if (calculatedCeiling > ceilingMicros)
       throw new AiRouterError('AI_PRICE_NOT_CONFIGURED');
     const scope = { feature, principal, workId, revision, readerScope };
     // One explicit server operation, stable across reconnects, price refreshes,
@@ -246,6 +266,7 @@ export function createAiRouter({
     );
     if (!reservation?.id) throw new AiRouterError('AI_BUDGET_DENIED');
     let chargedMicros = 0;
+    let providerImage = null;
     try {
       stage('authorization');
       if (
@@ -298,14 +319,20 @@ export function createAiRouter({
           requestId: requestHash
         });
       });
+      if (imageExecution) providerImage = result?.image;
       stage('provider_validation');
       const input = result?.usage?.inputTokens;
       const output = result?.usage?.outputTokens;
       const textReview = timing?.profile === 'text' && review !== null;
       if (
         result?.terminal !== true ||
-        typeof result?.text !== 'string' ||
-        (!textReview &&
+        (imageExecution
+          ? !Buffer.isBuffer(providerImage) ||
+            !providerImage.length ||
+            providerImage.length > 4 * 1024 * 1024
+          : typeof result?.text !== 'string') ||
+        (!imageExecution &&
+          !textReview &&
           (!result.text.trim() || Buffer.byteLength(result.text) > 16000)) ||
         !Number.isSafeInteger(input) ||
         input < 0 ||
@@ -354,15 +381,19 @@ export function createAiRouter({
         stage('validator');
         reviewed = await bounded(() => review(result.text));
       }
+      if (imageExecution) {
+        stage('validator');
+        reviewed = await bounded(() => imageReview(providerImage));
+      }
       // No provider output, manuscript, JWT or prompt is persisted/cached here.
       if (signal?.aborted || now() < started || now() >= deadline)
         throw new AiRouterError('AI_EXECUTION_INTERRUPTED');
       return {
-        text: result.text,
+        ...(imageExecution ? {} : { text: result.text }),
         provider: route.provider,
         model: route.model,
         cached: false,
-        ...(review ? { reviewed } : {})
+        ...(review || imageExecution ? { reviewed } : {})
       };
     } catch (error) {
       onStage(null, error);
@@ -395,6 +426,8 @@ export function createAiRouter({
           ? error.code
           : 'AI_PROVIDER_OUTCOME_UNCONFIRMED'
       );
+    } finally {
+      if (Buffer.isBuffer(providerImage)) providerImage.fill(0);
     }
   }
 
