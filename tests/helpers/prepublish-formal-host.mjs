@@ -122,9 +122,30 @@ export function formalHostFixture({
     },
     from(table) {
       let patch;
+      let exactHead = false;
+      const filters = {};
       const q = {
-        select: () => q,
-        eq: () => q,
+        select: (columns, options) => {
+          exactHead =
+            table === 'novelight_ai_usage_requests' &&
+            columns === 'id' &&
+            options?.head === true &&
+            options.count === 'exact';
+          return q;
+        },
+        eq: (key, value) => {
+          filters[key] = value;
+          return q;
+        },
+        get count() {
+          if (!exactHead || !filters.actor_id || !filters.request_hash)
+            return undefined;
+          return state.ledger &&
+            state.ledger.actor_id === filters.actor_id &&
+            state.ledger.request_hash === filters.request_hash
+            ? 1
+            : 0;
+        },
         in: () => q,
         order: () => q,
         abortSignal: () => q,
