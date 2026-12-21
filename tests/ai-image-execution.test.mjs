@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
-import { createRequire } from 'node:module';
+import { chromium } from 'playwright-core';
 import { readFile } from 'node:fs/promises';
 import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
 import {
@@ -500,10 +500,6 @@ test('new image composition reaches existing Chrome screen, metadata readback th
     response.reviewed.png.every((byte) => byte === 0),
     true
   );
-  const require = createRequire(
-    new globalThis.URL('./e2e/package.json', import.meta.url)
-  );
-  const { chromium } = require('@playwright/test');
   const browser = await chromium.launch({
     channel: 'chrome',
     headless: true
