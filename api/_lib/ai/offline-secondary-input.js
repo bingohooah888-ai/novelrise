@@ -4,7 +4,7 @@ import {
 } from './offline-connected-review.js';
 import { requireAiFeature } from './registry.js';
 
-// Unmounted. Only trusted server readers may resolve sources. The host must
+// Input confirmation only. Only trusted server readers may resolve sources. The host must
 // recheck operator, session, role, deployment, expiry and STOP on each call.
 const allowed = new Set([
   'natural-search-ai',
@@ -19,6 +19,8 @@ const allowed = new Set([
   'error-log-summary',
   'kpi-anomaly'
 ]);
+
+export const isSecondaryInput = (key) => allowed.has(key);
 
 export function createOfflineSecondaryInput({ readers, verifyScope } = {}) {
   const review = createOfflineConnectedReview(readers);

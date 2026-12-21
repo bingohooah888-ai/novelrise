@@ -96,7 +96,12 @@ export function buildStagingEnvironmentFacts(env = process.env) {
     ...(env.VERCEL_ENV === 'preview' &&
     env.NOVELIGHT_AI_INPUT_PREVIEW_ENABLED === 'true' &&
     env.NOVELIGHT_AI_TEXT_EXECUTION_ENABLED === 'false'
-      ? { operatorInput: true }
+      ? {
+          operatorInput: true,
+          ...(env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED === 'true' && !isolated
+            ? { secondaryInput: true }
+            : {})
+        }
       : {}),
     aiTextExecutionEnabled:
       env.VERCEL_ENV === 'preview' &&

@@ -4,13 +4,23 @@
 import { createClient } from '@supabase/supabase-js';
 import {
   applyAdminSecurityHeaders,
+  requireAdmin,
   isSameOriginRequest
 } from './_lib/admin-auth.js';
 import { createOfflineOwnerEvidenceReader } from './_lib/ai/offline-evidence-review.js';
 import { createOfflineReaderEvidenceReader } from './_lib/ai/offline-reader-evidence.js';
 import { createOfflineConnectedReview } from './_lib/ai/offline-connected-review.js';
 import { createOfflineArtReview } from './_lib/ai/offline-art-review.js';
-import { createOfflineOwnerSessionCheck } from './_lib/ai/owner-session-evidence.js';
+import { createTextReaders } from './_lib/ai/text-execution.js';
+import {
+  createOfflineSecondaryInput,
+  isSecondaryInput
+} from './_lib/ai/offline-secondary-input.js';
+import { requireAiFeature } from './_lib/ai/registry.js';
+import {
+  createOfflineAccountSessionCheck,
+  createOfflineOwnerSessionCheck
+} from './_lib/ai/owner-session-evidence.js';
 import { createOfflinePrivateSessionReader } from './_lib/ai/owner-private-session-reader.js';
 import {
   isolatedTextTarget,
@@ -80,6 +90,7 @@ export function createAiInputPreviewHandler({
   env = process.env,
   checkSession,
   createClientImpl = createClient,
+  secondaryReaders = createTextReaders,
   nowEpochSeconds = () => Math.floor(Date.now() / 1000)
 } = {}) {
   return async function handler(req, res) {
@@ -145,12 +156,18 @@ export function createAiInputPreviewHandler({
         Array.isArray(body) ||
         Object.keys(body).length !== 2 ||
         !Object.hasOwn(body, 'selection') ||
-        !FEATURES.has(body.featureKey) ||
+        (!FEATURES.has(body.featureKey) &&
+          !(
+            isSecondaryInput(body.featureKey) &&
+            !isolated &&
+            env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED === 'true'
+          )) ||
         Buffer.byteLength(JSON.stringify(body)) > 8192
       ) {
         return fail(400, 'AI_INVALID_INPUT');
       }
       const pinned = globalThis.structuredClone(body);
+      const secondary = isSecondaryInput(pinned.featureKey);
       const delegation = isolated
         ? createIsolatedTextDelegation({
             env,
@@ -172,6 +189,7 @@ export function createAiInputPreviewHandler({
       const deadline = Date.now() + 8000;
       const guardTime = () => {
         if (
+          (secondary && env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED !== 'true') ||
           abort.signal.aborted ||
           req.aborted ||
           res.destroyed ||
@@ -205,8 +223,9 @@ export function createAiInputPreviewHandler({
           }
         });
       let observe = delegation ? delegation.checkSourceSession : checkSession;
+      let observer;
       if (typeof observe !== 'function') {
-        const observer = createClientImpl(sourceUrl, env.SUPABASE_SECRET_KEY, {
+        observer = createClientImpl(sourceUrl, env.SUPABASE_SECRET_KEY, {
           auth: {
             persistSession: false,
             autoRefreshToken: false,
@@ -227,7 +246,10 @@ export function createAiInputPreviewHandler({
             }
           }
         });
-        observe = createOfflineOwnerSessionCheck({
+        const sessionCheck = secondary
+          ? createOfflineAccountSessionCheck
+          : createOfflineOwnerSessionCheck;
+        observe = sessionCheck({
           nowEpochSeconds,
           verifySignedClaims: async (bearer) => {
             const value = await client.auth.getClaims(bearer);
@@ -276,16 +298,66 @@ export function createAiInputPreviewHandler({
         owner,
         readerEvidence: createOfflineReaderEvidenceReader(dependencies)
       });
+      const prepareSecondary = async () => {
+        const admin = requireAiFeature(pinned.featureKey).audience === 'admin';
+        const denied = () => {
+          throw Error('AI_ACCESS_DENIED');
+        };
+        // Never let an inner authorization failure write a partial response.
+        const silent = { setHeader() {}, status: denied };
+        const auth = admin ? { req, res: silent } : { token };
+        // Search candidates are restricted to a server-supplied set.
+        // The reader independently validates IDs, publication, rating and visibility.
+        const sourceNovelIds = admin
+          ? undefined
+          : JSON.parse(env.NOVELIGHT_AI_INPUT_SOURCE_NOVEL_IDS || 'null');
+        if (
+          !admin &&
+          (!Array.isArray(sourceNovelIds) || !sourceNovelIds.length)
+        )
+          denied();
+        const prepare = createOfflineSecondaryInput({
+          readers: secondaryReaders({
+            author: client,
+            admin: observer,
+            sourceNovelIds,
+            env,
+            now: () => nowEpochSeconds() * 1000
+          }),
+          verifyScope: async () => {
+            await dependencies.verifyUser(token);
+            const session = await dependencies.checkSession({
+              bearerToken: token,
+              actorId: operator
+            });
+            if (session?.active !== true) denied();
+            if (admin) {
+              const user = await requireAdmin({
+                req,
+                res: silent,
+                supabase: observer,
+                env
+              });
+              if (user?.id !== operator) denied();
+            }
+            guardTime();
+            return session.binding;
+          }
+        });
+        return prepare(pinned, auth, abort.signal);
+      };
       let timer;
       let prepared;
       try {
         prepared = await Promise.race([
-          pinned.featureKey === 'art-generation'
-            ? createOfflineArtReview({
-                ownerReader: owner,
-                reviewImage: async () => 'denied'
-              }).prepare(pinned.selection, token)
-            : readers.prepare(pinned, { token }),
+          secondary
+            ? prepareSecondary()
+            : pinned.featureKey === 'art-generation'
+              ? createOfflineArtReview({
+                  ownerReader: owner,
+                  reviewImage: async () => 'denied'
+                }).prepare(pinned.selection, token)
+              : readers.prepare(pinned, { token }),
           new Promise((_, reject) => {
             timer = globalThis.setTimeout(
               () => reject(new Error('AI_INPUT_PREVIEW_UNAVAILABLE')),
@@ -298,6 +370,7 @@ export function createAiInputPreviewHandler({
       }
       guardTime();
       // No prompt, content, raw error, session identifier or Provider response.
+      if (secondary) return res.status(200).json(prepared);
       return res.status(200).json({
         featureKey: pinned.featureKey,
         selection: pinned.selection,

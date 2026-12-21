@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { cases } from './helpers/secondary-input-cases.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAiInputPreviewHandler } from '../api/ai-input-preview.js';
@@ -89,6 +91,9 @@ function fixture() {
           where.push([key, String(value)]);
           return query;
         },
+        order() {
+          return query;
+        },
         in(_key, value) {
           selected = value;
           return query;
@@ -96,6 +101,27 @@ function fixture() {
         async maybeSingle() {
           if (state.fail)
             return { error: { message: 'PRIVATE_DATABASE_DIAGNOSTIC' } };
+          if (table === 'novel_thumbnail_templates')
+            return {
+              data: {
+                template_key: 'book-v1',
+                availability_status: 'active',
+                canvas_width: 1086,
+                canvas_height: 1448,
+                cover_quad_space: 'canvas',
+                cover_mask_source: 'cover_quad',
+                cover_mask_url: 'PRIVATE_MASK_URL',
+                cover_mask_revision: 1,
+                cover_top_left_x: 120,
+                cover_top_left_y: 160,
+                cover_top_right_x: 930,
+                cover_top_right_y: 250,
+                cover_bottom_right_x: 850,
+                cover_bottom_right_y: 1120,
+                cover_bottom_left_x: 180,
+                cover_bottom_left_y: 1030
+              }
+            };
           if (table === 'profiles')
             return { data: { id: state.actor, plan: state.plan } };
           assert.equal(table, 'novels');
@@ -112,6 +138,18 @@ function fixture() {
           };
         },
         async limit() {
+          if (table === 'novel_thumbnail_assets')
+            return {
+              data: ['background', 'base_book', 'symbol', 'cover'].map(
+                (layer, i) => ({
+                  id: 'asset-' + i,
+                  template_key: 'book-v1',
+                  layer_type: layer,
+                  availability_status: 'active',
+                  label: layer
+                })
+              )
+            };
           assert.equal(table, 'episodes');
           return {
             data: episodes.filter(
@@ -125,6 +163,26 @@ function fixture() {
       return query;
     },
     async rpc(name) {
+      if (name === 'novelight_author_exposure_funnel_v2')
+        return {
+          data: [
+            {
+              novel_id: '1',
+              first_episode_reads_10s: 100,
+              continued_to_episode_2: 60
+            }
+          ]
+        };
+      if (name === 'novelight_author_analytics_timeseries')
+        return {
+          data: Array.from({ length: 7 }, (_, i) => ({
+            bucket_date: '2026-01-0' + (i + 1),
+            current_first_episode_reads_10s: 100,
+            current_continued_to_episode_2: 60,
+            previous_first_episode_reads_10s: 80,
+            previous_continued_to_episode_2: 40
+          }))
+        };
       if (name === 'novelight_reader_history_stats')
         return {
           data: {
@@ -149,6 +207,7 @@ function fixture() {
           data: [
             {
               id: COMMENT,
+              can_moderate: true,
               body: '黒い王。',
               is_hidden: false,
               is_spoiler: false
@@ -507,4 +566,177 @@ test('operator input discards interrupted or stopped reads and recovers without 
     f.env.NOVELIGHT_AI_INPUT_EXPIRES_AT = '1800000300';
     assert.equal((await f.run('novel-bible')).statusCode, 200);
   }
+});
+
+test('loopback HTTP: 33 input routes, operator and admin boundaries, STOP and recovery', async (t) => {
+  const f = fixture();
+  const env = f.env;
+  env.NOVELIGHT_AI_INPUT_SOURCE_NOVEL_IDS = '["1"]';
+  env.NOVELIGHT_ADMIN_USER_IDS = ACTOR;
+  env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED = 'true';
+  env.SUPABASE_SECRET_KEY = 'sb_secret_fixture';
+  const session = '44444444-4444-4444-8444-444444444444';
+  const client = f.dependencies.createClientImpl(
+    STAGING,
+    env.SUPABASE_PUBLISHABLE_KEY,
+    { auth: { persistSession: false } }
+  );
+  let revoked = false,
+    reads = 0,
+    fail = false;
+  client.auth.getClaims = async () => ({
+    data: {
+      claims: {
+        iss: STAGING + '/auth/v1',
+        sub: f.state.actor,
+        session_id: session,
+        role: 'authenticated',
+        aud: 'authenticated',
+        iat: 1799999900,
+        exp: 1800000200
+      }
+    }
+  });
+  const service = {
+    auth: client.auth,
+    async rpc(name, args) {
+      assert.equal(name, 'novelight_ai_session_exists');
+      return {
+        data:
+          !revoked && args.p_actor_id === ACTOR && args.p_session_id === session
+      };
+    }
+  };
+  const handler = createAiInputPreviewHandler({
+    env,
+    nowEpochSeconds: f.dependencies.nowEpochSeconds,
+    createClientImpl: (url, key) => {
+      assert.equal(url, STAGING);
+      return key === env.SUPABASE_SECRET_KEY ? service : client;
+    },
+    secondaryReaders: () =>
+      Object.fromEntries(
+        cases.map(([, reader]) => [
+          reader,
+          {
+            review: assert.fail,
+            prepare() {
+              reads++;
+              if (fail) throw Error('private');
+              return {
+                requestHash: 'c'.repeat(64),
+                prompt: { system: 'private', user: 'private' }
+              };
+            }
+          }
+        ])
+      )
+  });
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    // Simulate the trusted Preview reverse proxy at the loopback boundary.
+    req.headers.host = env.VERCEL_URL;
+    req.body = body;
+    res.status = (code) => {
+      res.statusCode = code;
+      return res;
+    };
+    res.json = (data) => res.end(JSON.stringify(data));
+    await handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const post = async (featureKey, selection, token = TOKEN) => {
+    const response = await globalThis.fetch(
+      'http://127.0.0.1:' + server.address().port + '/api/ai-input-preview',
+      {
+        method: 'POST',
+        headers: {
+          origin: 'https://' + env.VERCEL_URL,
+          'content-type': 'application/json',
+          'x-novelight-input-preview': '1',
+          ...(token ? { authorization: 'Bearer ' + token } : {})
+        },
+        body: JSON.stringify({ featureKey, selection })
+      }
+    );
+    const value = await response.json();
+    assert.doesNotMatch(
+      JSON.stringify(value),
+      /private|PRIVATE_SOURCE|sb_secret|synthetic-input-token/
+    );
+    return { status: response.status, value };
+  };
+  const manuscript = { novelId: '1', episodeIds: ['11'] };
+  const inputs = {
+    ...selections,
+    'character-consistency': manuscript,
+    'timeline-foreshadowing': manuscript,
+    'writing-assistant': manuscript,
+    'prepublish-check': manuscript,
+    'promotion-assistant': { ...manuscript, format: 'intro50' },
+    'analytics-copilot': { ...manuscript, days: 7 },
+    'reader-dropoff-analysis': { ...manuscript, days: 7 },
+    'virtual-beta-reader': manuscript,
+    'publishing-preparation': manuscript,
+    'title-synopsis-ab': { novelId: '1' },
+    'comment-summary': { novelId: '1', commentIds: [COMMENT] },
+    'comment-reply-assistant': { novelId: '1', commentId: COMMENT },
+    'author-growth-report': { novelId: '1', days: 7 },
+    'thumbnail-coordinator': {
+      novelId: '1',
+      templateKey: 'book-v1',
+      theme: '冒険'
+    },
+    ...Object.fromEntries(cases.map(([key, , selection]) => [key, selection]))
+  };
+  assert.equal(Object.keys(inputs).length, 33);
+  const errors = [];
+  for (const [key, input] of Object.entries(inputs)) {
+    const { status, value } = await post(key, input);
+    if (status !== 200) {
+      errors.push([key, status]);
+      continue;
+    }
+    assert.equal(value.aiEnabled, false);
+    assert.match(value.sourceHash, /^[a-f0-9]{64}$/);
+    if (cases.some(([k]) => k === key))
+      assert.deepEqual(Object.keys(value).sort(), [
+        'aiEnabled',
+        'featureKey',
+        'sourceHash'
+      ]);
+  }
+  assert.deepEqual(errors, []);
+  delete env.NOVELIGHT_AI_INPUT_SOURCE_NOVEL_IDS;
+  assert.equal(
+    (await post('discovery-assistant', { query: '冒険' })).status,
+    403
+  );
+  assert.equal(reads, 11);
+  const check = async (status, token = TOKEN) =>
+    assert.equal((await post('report-triage', {}, token)).status, status);
+  await check(401, '');
+  env.NOVELIGHT_ADMIN_USER_IDS = COMMENT;
+  await check(403);
+  env.NOVELIGHT_ADMIN_USER_IDS = ACTOR;
+  f.state.actor = COMMENT;
+  await check(403);
+  f.state.actor = ACTOR;
+  revoked = true;
+  await check(403);
+  revoked = false;
+  env.NOVELIGHT_AI_ENABLED = 'true';
+  await check(404);
+  env.NOVELIGHT_AI_ENABLED = 'false';
+  delete env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED;
+  await check(400);
+  env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED = 'true';
+  assert.equal(reads, 11);
+  fail = true;
+  await check(403);
+  fail = false;
+  await check(200);
+  assert.equal(reads, 13);
 });

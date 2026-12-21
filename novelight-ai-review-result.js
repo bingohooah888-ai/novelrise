@@ -1243,9 +1243,9 @@
 
   const operatorAuthorInputs = new Set(["work-analysis","character-consistency","timeline-foreshadowing","writing-assistant","prepublish-check","promotion-assistant","analytics-copilot","reader-dropoff-analysis","virtual-beta-reader","thumbnail-coordinator","title-synopsis-ab","comment-summary","comment-reply-assistant","author-growth-report","publishing-preparation"]);
 
-  function formalInputConfirmation(root, client, host, feature) {
+  function formalInputConfirmation(root, client, host, feature, secondary = false, actor = null) {
     return async selection => {
-      await verifyStagingInputActor(root, client, host, null);
+      await verifyStagingInputActor(root, client, host, actor);
       const current = await client.auth.getSession();
       if (current?.error || !host.matchesSession(current?.data?.session)) throw new Error('unavailable');
       const controller = new root.ownerDocument.defaultView.AbortController();
@@ -1261,10 +1261,10 @@
         });
         if (!response.ok) throw new Error('unavailable');
         const value = await response.json();
-        await verifyStagingInputActor(root, client, host, null);
+        await verifyStagingInputActor(root, client, host, actor);
         if (!host.current() || value.featureKey !== feature || value.aiEnabled !== false ||
             !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
-            JSON.stringify(value.selection) !== JSON.stringify(selection)) throw new Error('unavailable');
+            (secondary ? Object.hasOwn(value, 'selection') : JSON.stringify(value.selection) !== JSON.stringify(selection))) throw new Error('unavailable');
       } finally {
         root.ownerDocument.defaultView.clearTimeout(timer);
         const index = host.cleanups.indexOf(abort);
@@ -1400,6 +1400,7 @@
         facts.supabase?.url !== host?.sourceUrl || (!normal && !isolated)) {
       throw new Error('unavailable');
     }
+    if (host) host.secondaryInput = normal && facts.operatorInput === true && facts.secondaryInput === true;
     if (host) host.operatorInput = normal && facts.operatorInput === true;
     if (host) host.textExecutionEnabled = facts.aiTextExecutionEnabled === true;
   }
@@ -1589,7 +1590,8 @@
     const showForm = (catalog) => {
       const formRoot = doc.createElement('div');
       content.appendChild(formRoot);
-      currentForm = buildSelectionForm(formRoot, feature, catalog, false);
+      currentForm = buildSelectionForm(formRoot, feature, catalog, false,
+          host.secondaryInput ? formalInputConfirmation(root, client, host, feature, true, actor) : null);
       if (!currentForm) throw new Error('unavailable');
       currentTextFlow = mountTextExecution(root, client, host, formRoot, feature, currentForm);
     };
@@ -1814,7 +1816,8 @@
           title.textContent = inputSpecs[feature][0];
           section.appendChild(title);
           root.appendChild(section);
-          const form = buildSelectionForm(section, feature, choices, false);
+          const form = buildSelectionForm(section, feature, choices, false,
+            host.secondaryInput ? formalInputConfirmation(root, client, host, feature, true, actor) : null);
           if (!form) throw new Error('unavailable');
           host.forms.push(form);
           mountTextExecution(root, client, host, section, feature, form);
