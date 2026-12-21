@@ -7,6 +7,7 @@ const COMMENT = '33333333-3333-4333-8333-333333333333';
 const TOKEN = 'synthetic-input-token-not-a-jwt';
 const STAGING = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
 const selections = {
+  'work-analysis': { novelId: '1', episodeIds: ['11'] },
   'novel-bible': { novelId: '1', episodeIds: ['11'] },
   'target-reader-analysis': { novelId: '1', days: 30 },
   'who-is-this-character': {
@@ -32,6 +33,13 @@ const selections = {
 function fixture() {
   const env = {
     VERCEL_ENV: 'preview',
+    VERCEL_GIT_COMMIT_REF: 'codex/ai-minimum-20261130',
+    VERCEL_URL: 'novelrise-candidate.vercel.app',
+    VERCEL_GIT_COMMIT_SHA: 'a'.repeat(40),
+    NOVELIGHT_AI_INPUT_SHA: 'a'.repeat(40),
+    NOVELIGHT_AI_INPUT_OPERATOR_UID: ACTOR,
+    NOVELIGHT_AI_INPUT_EXPIRES_AT: '1800000300',
+    NOVELIGHT_AI_TEXT_EXECUTION_ENABLED: 'false',
     SUPABASE_URL: STAGING,
     NOVELIGHT_STAGING_SUPABASE_URL: STAGING,
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
@@ -188,8 +196,8 @@ function fixture() {
   const request = (feature) => ({
     method: 'POST',
     headers: {
-      origin: 'https://candidate.vercel.app',
-      host: 'candidate.vercel.app',
+      origin: 'https://novelrise-candidate.vercel.app',
+      host: 'novelrise-candidate.vercel.app',
       'content-type': 'application/json',
       'x-novelight-input-preview': '1',
       authorization: 'Bearer ' + TOKEN
@@ -447,5 +455,56 @@ test('default server composition verifies signed claims and uses only the servic
       JSON.stringify(response.body),
       /PRIVATE_OBSERVER|sb_secret|44444444|synthetic-input-token/
     );
+  }
+});
+
+test('operator input pins runtime and rejects missing, stale or different approvals before reading', async () => {
+  for (const change of [
+    { NOVELIGHT_AI_INPUT_OPERATOR_UID: undefined },
+    { NOVELIGHT_AI_INPUT_SHA: 'b'.repeat(40) },
+    { VERCEL_URL: 'novelrise-other.vercel.app' },
+    { VERCEL_GIT_COMMIT_REF: 'main' },
+    { NOVELIGHT_AI_INPUT_EXPIRES_AT: '1800000000' },
+    { NOVELIGHT_AI_INPUT_EXPIRES_AT: '1800003601' },
+    { NOVELIGHT_AI_TEXT_EXECUTION_ENABLED: 'true' }
+  ]) {
+    const f = fixture();
+    Object.assign(f.env, change);
+    assert.equal((await f.run('novel-bible')).statusCode, 404);
+    assert.equal(f.state.constructed, 0);
+  }
+  const f = fixture();
+  f.env.NOVELIGHT_AI_INPUT_OPERATOR_UID = COMMENT;
+  assert.equal((await f.run('novel-bible')).statusCode, 403);
+});
+test('operator input discards interrupted or stopped reads and recovers without replay', async () => {
+  for (const mode of ['close', 'stop', 'expiry', 'failure']) {
+    const f = fixture();
+    let interrupt;
+    const deps = {
+      ...f.dependencies,
+      checkSession: async () => {
+        if (mode === 'stop') f.env.NOVELIGHT_AI_INPUT_PREVIEW_ENABLED = 'false';
+        if (mode === 'expiry')
+          f.env.NOVELIGHT_AI_INPUT_EXPIRES_AT = '1800000000';
+        if (mode === 'close') interrupt();
+        if (mode === 'failure') throw Error('private');
+        return { active: true, binding: 'fixture-session' };
+      }
+    };
+    const denied = await f.run(
+      'novel-bible',
+      (r) => {
+        r.once = (event, fn) => {
+          if (event === 'aborted') interrupt = fn;
+        };
+      },
+      deps
+    );
+    assert.equal(denied.statusCode, 403);
+    assert.deepEqual(denied.body, { error: 'AI_INPUT_PREVIEW_UNAVAILABLE' });
+    f.env.NOVELIGHT_AI_INPUT_PREVIEW_ENABLED = 'true';
+    f.env.NOVELIGHT_AI_INPUT_EXPIRES_AT = '1800000300';
+    assert.equal((await f.run('novel-bible')).statusCode, 200);
   }
 });

@@ -1241,6 +1241,8 @@
   const connectedInputFeatures = new Set(['novel-bible', 'target-reader-analysis', 'who-is-this-character',
     'spoiler-safe-recap', 'spoiler-safe-glossary', 'spoiler-comment-detection', 'art-generation']);
 
+  const operatorAuthorInputs = new Set(["work-analysis","character-consistency","timeline-foreshadowing","writing-assistant","prepublish-check","promotion-assistant","analytics-copilot","reader-dropoff-analysis","virtual-beta-reader","thumbnail-coordinator","title-synopsis-ab","comment-summary","comment-reply-assistant","author-growth-report","publishing-preparation"]);
+
   function formalInputConfirmation(root, client, host, feature) {
     return async selection => {
       await verifyStagingInputActor(root, client, host, null);
@@ -1398,6 +1400,7 @@
         facts.supabase?.url !== host?.sourceUrl || (!normal && !isolated)) {
       throw new Error('unavailable');
     }
+    if (host) host.operatorInput = normal && facts.operatorInput === true;
     if (host) host.textExecutionEnabled = facts.aiTextExecutionEnabled === true;
   }
 
@@ -2071,7 +2074,7 @@
             section.appendChild(title);
             root.appendChild(section);
             const form = buildSelectionForm(section, feature, choices, false,
-              connectedInputFeatures.has(feature) ? formalInputConfirmation(root, client, host, feature) : null);
+              connectedInputFeatures.has(feature) || (host.operatorInput && operatorAuthorInputs.has(feature)) ? formalInputConfirmation(root, client, host, feature) : null);
             if (!form) throw new Error('unavailable');
             host.forms.push(form);
             mountTextExecution(root, client, host, section, feature, form);

@@ -26,7 +26,22 @@ const FEATURES = new Set([
   'spoiler-safe-recap',
   'spoiler-safe-glossary',
   'spoiler-comment-detection',
-  'art-generation'
+  'art-generation',
+  'work-analysis',
+  'character-consistency',
+  'timeline-foreshadowing',
+  'writing-assistant',
+  'prepublish-check',
+  'promotion-assistant',
+  'analytics-copilot',
+  'reader-dropoff-analysis',
+  'virtual-beta-reader',
+  'thumbnail-coordinator',
+  'title-synopsis-ab',
+  'comment-summary',
+  'comment-reply-assistant',
+  'author-growth-report',
+  'publishing-preparation'
 ]);
 const STOP_FLAGS = [
   'NOVELIGHT_AI_ENABLED',
@@ -34,6 +49,32 @@ const STOP_FLAGS = [
   'NOVELIGHT_AI_ADMIN_PREVIEW_ENABLED',
   'NOVELIGHT_AI_020705_ONE_SHOT_ENABLED'
 ];
+
+// Deployment-only approval. No identity, SHA or deadline comes from the body.
+function approvedOperator(env, req, now) {
+  const uid = env.NOVELIGHT_AI_INPUT_OPERATOR_UID;
+  const until = Number(env.NOVELIGHT_AI_INPUT_EXPIRES_AT);
+  if (
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      uid || ''
+    ) ||
+    env.VERCEL_ENV !== 'preview' ||
+    env.VERCEL_GIT_COMMIT_REF !== 'codex/ai-minimum-20261130' ||
+    !/^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA || '') ||
+    env.VERCEL_GIT_COMMIT_SHA !== env.NOVELIGHT_AI_INPUT_SHA ||
+    !/^novelrise-[a-z0-9-]+\.vercel\.app$/.test(env.VERCEL_URL || '') ||
+    req.headers?.host !== env.VERCEL_URL ||
+    env.NOVELIGHT_AI_INPUT_PREVIEW_ENABLED !== 'true' ||
+    env.NOVELIGHT_AI_TEXT_EXECUTION_ENABLED !== 'false' ||
+    STOP_FLAGS.some((key) => env[key] !== 'false') ||
+    !Number.isSafeInteger(now) ||
+    !Number.isSafeInteger(until) ||
+    until <= now ||
+    until - now > 3600
+  )
+    return null;
+  return uid;
+}
 
 export function createAiInputPreviewHandler({
   env = process.env,
@@ -51,10 +92,10 @@ export function createAiInputPreviewHandler({
     } catch {
       return fail(404, 'AI_INPUT_PREVIEW_DISABLED');
     }
+    const operator = approvedOperator(env, req, nowEpochSeconds());
     const sourceUrl = isolated?.source || STAGING;
     if (
-      env.NOVELIGHT_AI_INPUT_PREVIEW_ENABLED !== 'true' ||
-      env.VERCEL_ENV !== 'preview' ||
+      !operator ||
       env.SUPABASE_URL !== sourceUrl ||
       env.NOVELIGHT_STAGING_SUPABASE_URL !== sourceUrl ||
       STOP_FLAGS.some((key) => env[key] !== 'false')
@@ -65,7 +106,7 @@ export function createAiInputPreviewHandler({
       return fail(405, 'METHOD_NOT_ALLOWED');
     }
     if (
-      typeof req.headers?.origin !== 'string' ||
+      req.headers?.origin !== 'https://' + env.VERCEL_URL ||
       !isSameOriginRequest(req) ||
       !String(req.headers?.['content-type'] || '').startsWith(
         'application/json'
@@ -87,6 +128,10 @@ export function createAiInputPreviewHandler({
       req.headers?.authorization || ''
     )?.[1];
     if (!token) return fail(401, 'AI_ACCESS_DENIED');
+    const abort = new globalThis.AbortController();
+    const disconnect = () => abort.abort();
+    req.once?.('aborted', disconnect);
+    res.once?.('close', disconnect);
     let body = req.body;
     try {
       if (typeof body === 'string') {
@@ -126,7 +171,13 @@ export function createAiInputPreviewHandler({
         });
       const deadline = Date.now() + 8000;
       const guardTime = () => {
-        if (Date.now() >= deadline)
+        if (
+          abort.signal.aborted ||
+          req.aborted ||
+          res.destroyed ||
+          Date.now() >= deadline ||
+          approvedOperator(env, req, nowEpochSeconds()) !== operator
+        )
           throw new Error('AI_INPUT_PREVIEW_UNAVAILABLE');
       };
       const client =
@@ -143,9 +194,12 @@ export function createAiInputPreviewHandler({
               guardTime();
               return globalThis.fetch(url, {
                 ...options,
-                signal: globalThis.AbortSignal.timeout(
-                  Math.max(1, deadline - Date.now())
-                )
+                signal: globalThis.AbortSignal.any([
+                  abort.signal,
+                  globalThis.AbortSignal.timeout(
+                    Math.max(1, deadline - Date.now())
+                  )
+                ])
               });
             }
           }
@@ -163,9 +217,12 @@ export function createAiInputPreviewHandler({
               guardTime();
               return globalThis.fetch(url, {
                 ...options,
-                signal: globalThis.AbortSignal.timeout(
-                  Math.max(1, deadline - Date.now())
-                )
+                signal: globalThis.AbortSignal.any([
+                  abort.signal,
+                  globalThis.AbortSignal.timeout(
+                    Math.max(1, deadline - Date.now())
+                  )
+                ])
               });
             }
           }
@@ -191,11 +248,23 @@ export function createAiInputPreviewHandler({
         });
       }
       const dependencies = {
-        verifyUser: (bearer) => client.auth.getUser(bearer),
+        verifyUser: async (bearer) => {
+          guardTime();
+          const result = await client.auth.getUser(bearer);
+          guardTime();
+          if (
+            result?.error ||
+            result?.data?.user?.id !== operator ||
+            result.data.user.is_anonymous === true
+          )
+            throw Error('AI_ACCESS_DENIED');
+          return result;
+        },
         createAuthorClient: async () => client,
         createReaderClient: async () => client,
         checkSession: async (scope) => {
           guardTime();
+          if (scope.actorId !== operator) throw Error('AI_ACCESS_DENIED');
           const value = await observe(scope);
           guardTime();
           return value;
@@ -236,7 +305,12 @@ export function createAiInputPreviewHandler({
         aiEnabled: false
       });
     } catch {
-      return fail(403, 'AI_INPUT_PREVIEW_UNAVAILABLE');
+      if (!res.destroyed && !req.aborted)
+        return fail(403, 'AI_INPUT_PREVIEW_UNAVAILABLE');
+    } finally {
+      disconnect();
+      req.off?.('aborted', disconnect);
+      res.off?.('close', disconnect);
     }
   };
 }

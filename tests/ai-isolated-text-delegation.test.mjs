@@ -297,6 +297,12 @@ test('input-only host uses the real source reader/history and refuses the wrong 
       .update(JSON.stringify(body.selection))
       .digest('hex')
   });
+  Object.assign(f.env, {
+    NOVELIGHT_AI_INPUT_OPERATOR_UID: sourceActor,
+    NOVELIGHT_AI_INPUT_SHA: f.env.VERCEL_GIT_COMMIT_SHA,
+    NOVELIGHT_AI_INPUT_EXPIRES_AT: String(Math.floor(Date.now() / 1000) + 300),
+    NOVELIGHT_AI_TEXT_EXECUTION_ENABLED: 'false'
+  });
   const h = createAiInputPreviewHandler({
     env: f.env,
     createClientImpl: f.client
