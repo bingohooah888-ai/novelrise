@@ -219,6 +219,65 @@ export function createBoundTrialProvider({
     true
   );
 }
+// Separate local composition. No Vercel host impersonation or fallback
+// from the Preview resolver. The server grant is read again before dispatch.
+export function createLocalPrepublishProvider(options, service) {
+  const s = options.scope;
+  if (
+    process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.SUPABASE_URL ||
+    ['production', 'staging'].includes(process.env.NODE_ENV) ||
+    process.env.NOVELIGHT_LOCAL_PREPUBLISH !== 'approved-once' ||
+    process.env.NOVELIGHT_STAGING_SUPABASE_URL ||
+    ![
+      'ENABLED',
+      'REVIEW_ENABLED',
+      'ADMIN_PREVIEW_ENABLED',
+      '020705_ONE_SHOT_ENABLED',
+      'TEXT_EXECUTION_ENABLED'
+    ].every((k) => process.env['NOVELIGHT_AI_' + k] === 'false') ||
+    s?.providerProjectId !== ANALYTICS_PROJECT ||
+    s?.kind !== 'local-prepublish-v1' ||
+    s.actorId !== TEXT_CARRIED_RESERVATION.actorId ||
+    s.workId !== 5991 ||
+    s.episodeId !== 8151 ||
+    s.capMicros !== 250000000 ||
+    s.maxOutputTokens !== 4096 ||
+    Date.parse(s.expiresAt) - Date.now() > 600000
+  )
+    throw Error('AI_TRIAL_SCOPE_DENIED');
+  const check = createExistingClaimVerifier({ serviceClient: service });
+  return createBoundProvider(
+    {
+      ...options,
+      now: Date.now,
+      verifyClaim: async (scope) => {
+        const { data, error } = await service.rpc('novelight_ai_trial_scope');
+        return (
+          !error &&
+          data?.target === s.kind &&
+          data.sha === s.runtimeSha &&
+          data.actor_id === s.actorId &&
+          data.request_hash === scope.requestHash &&
+          data.operation_id === s.operationId &&
+          data.provider_project_id === s.providerProjectId &&
+          data.provider_prerequisites_verified === true &&
+          data.model === s.model &&
+          data.episode_id === 8151 &&
+          data.prior_nano_usd === 630773300 &&
+          data.remaining_nano_usd === 865209600 &&
+          Date.parse(data.usage_checked_at) <= Date.now() &&
+          Date.now() - Date.parse(data.usage_checked_at) <= 600000 &&
+          Date.parse(data.expires_at) === Date.parse(s.expiresAt) &&
+          (await check(scope))
+        );
+      }
+    },
+    true,
+    true
+  );
+}
 export function createBoundTextProvider(options = {}) {
   if (options.scope?.kind === LOCAL_ANALYTICS)
     throw Error('AI_TRIAL_SCOPE_DENIED');

@@ -1,0 +1,104 @@
+#requires -Version 7.2
+param([switch]$CheckOnly)
+$ErrorActionPreference='Stop'
+if ($env:NODE_OPTIONS -or $env:NODE_TLS_REJECT_UNAUTHORIZED -eq '0' -or $env:VERCEL -or $env:VERCEL_ENV) { throw 'Unsafe runtime' }
+$runner=Join-Path $PSScriptRoot 'local-prepublish.mjs'
+function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password) {
+  $cli=(Get-ChildItem "$env:LOCALAPPDATA/npm-cache/_npx/*/node_modules/.bin/supabase.cmd" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+  if (!$cli) { throw 'Existing Supabase CLI required' }
+  $raw=& $cli projects api-keys --remote=wmlzjgvxgoyrovdhbqbg --reveal -o json 2>$null
+  if ($LASTEXITCODE) {throw 'Staging unavailable'}
+  try {
+    $keys=($raw -join "`n"|ConvertFrom-Json)
+    $pub=($keys|Where-Object {$_.type -eq 'publishable' -and $_.name -eq 'default'}).api_key
+    $srv=($keys|Where-Object {$_.type -eq 'secret' -and $_.name -eq 'default'}).api_key
+    $OutputEncoding=[Text.UTF8Encoding]::new($false)
+    $output=@{pub=$pub;srv=$srv;action=$action;email=$email;password=$password}|ConvertTo-Json -Compress|node $runner 2>$null
+    if ($LASTEXITCODE) {throw 'Denied'}
+    return ($output|ConvertFrom-Json)
+  } catch {throw 'Staging check failed'}
+}
+Add-Type -AssemblyName System.Windows.Forms
+[Windows.Forms.Application]::EnableVisualStyles()
+$form=[Windows.Forms.Form]::new()
+$form.Text='NOVELIGHT  |  投稿前チェック'
+$form.StartPosition='CenterScreen'
+$form.BackColor=[Drawing.Color]::FromArgb(248,248,242)
+$form.ClientSize=[Drawing.Size]::new(610,636)
+$form.AutoScroll=$true
+$form.Font=[Drawing.Font]::new('Yu Gothic UI',11)
+function Add-TrialControl($kind,$label,$x,$y,$width,$height) {
+  $c=New-Object "System.Windows.Forms.$kind"
+  $c.Text=$label
+  $c.SetBounds($x,$y,$width,$height)
+  $c.ForeColor=[Drawing.Color]::FromArgb(20,57,61)
+  $form.Controls.Add($c)
+  return $c
+}
+$title=Add-TrialControl Label 'NOVELIGHT    /    投稿前チェック' 24 16 560 38
+$title.Font=[Drawing.Font]::new('Yu Gothic UI',17,[Drawing.FontStyle]::Bold)
+$notice=Add-TrialControl Label "運営者本人限定   ·   Staging 専用   ·   本番の資格は入力しないでください。`n接続先   https://wmlzjgvxgoyrovdhbqbg.supabase.co" 24 60 560 52
+$sample=(node $runner --text | ConvertFrom-Json).text
+if (!$sample){throw 'No fixed input'}
+$fixture=Add-TrialControl Label $sample 24 118 560 94
+$fixture.Padding=[Windows.Forms.Padding]::new(10)
+$fixture.BackColor=[Drawing.Color]::White
+$details=Add-TrialControl Label "送信対象は上記の架空文のみ。作品本文は使用しません。`n1回限定・許可後10分以内・会計予約上限250円。自動再送なし。" 24 226 560 54
+$state=Add-TrialControl Label '会計の停止状態を確認しています。' 24 287 560 58
+$state.ForeColor=[Drawing.Color]::FromArgb(142,70,25)
+$eLabel=Add-TrialControl Label 'Staging メール' 24 355 150 30
+$login=Add-TrialControl TextBox '' 178 350 400 32
+$pLabel=Add-TrialControl Label 'パスワード' 24 397 150 30
+$secret=Add-TrialControl TextBox '' 178 392 400 32
+$secret.UseSystemPasswordChar=$true
+$consent=Add-TrialControl CheckBox '架空文の外部送信と1回分の費用に同意します。' 24 435 560 36
+$check=Add-TrialControl Button '本人確認のみ・無料' 24 482 218 49
+$run=Add-TrialControl Button '架空入力で公開前チェックを1回実行' 256 482 328 49
+$footer=Add-TrialControl Label "確認・実行の終了時にサインアウトします。結果不明の場合は再送せず、`nこの画面を閉じて会計記録を確認してください。" 24 551 560 58
+$script:ready=$false
+$script:used=$false
+$run.Enabled=$consent.Enabled=$check.Enabled=$false
+function Get-TrialReadiness {
+  try {
+    $result=Invoke-NovelightTrial 'status' '' ''
+    $script:ready=$result.status -eq 'ready'
+    $state.Text=if ($script:ready) {'本人認証後、許可されている1回だけ実行できます。'} else {"実AIは停止中です。会計の通常実行はOFF、予算は0です。`n現在は実行許可がありません。本人確認は試用直前で構いません。"}
+    $check.Enabled=$true
+    $consent.Enabled=$script:ready
+  } catch { $state.Text='会計の停止状態を確認できません。操作を停止しました。' }
+}
+$consent.Add_CheckedChanged({$run.Enabled=$script:ready -and !$script:used -and $consent.Checked})
+function Submit-Trial([string]$action) {
+  if (!$login.Text -or !$secret.Text) {$state.Text='Staging専用の認証情報が必要です。';return}
+  if ($action -eq 'execute') {
+    if (!$script:ready -or $script:used -or !$consent.Checked){return}
+    $script:used=$true
+  }
+  $run.Enabled=$check.Enabled=$consent.Enabled=$false
+  $state.Text='確認中です。ウィンドウを閉じないでください。'
+  $form.Refresh()
+  try {
+    $r=Invoke-NovelightTrial $action $login.Text $secret.Text
+    if ($r.status -eq 'verified') {
+      $state.Text='本人確認に成功し、サインアウトしました。課金はありません。'
+      $check.Enabled=$true
+      $consent.Checked=$false
+      $consent.Enabled=$script:ready
+    } elseif ($r.status -eq 'complete') {
+      $state.Text='1回の実行を終了し、サインアウトしました。'
+      $message=if ($r.items.Count) {$r.items -join "`n"} else {'確認候補はありません。'}
+      [void][Windows.Forms.MessageBox]::Show($form,$message,'確認結果')
+    } else {throw 'Denied'}
+  } catch {$state.Text="安全のため停止しました。再送しないでください。`n実行操作の後は会計とセッションの状態を確認してください。"}
+  finally {$secret.Clear();$login.Clear()}
+}
+$check.Add_Click({Submit-Trial 'check'})
+$run.Add_Click({Submit-Trial 'execute'})
+$form.Add_Shown({$form.Refresh();Get-TrialReadiness})
+try {
+  if ($CheckOnly) {
+    Get-TrialReadiness
+    if (!$check.Enabled -or $run.Enabled -or $consent.Enabled -or !$secret.UseSystemPasswordChar){throw 'Unexpected state'}
+    Write-Output 'Staging connected, trial disabled'
+  } else {[void]$form.ShowDialog()}
+} finally {$secret.Clear();$form.Dispose()}

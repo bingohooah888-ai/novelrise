@@ -13,6 +13,31 @@ import {
   STAGING
 } from './_lib/ai/prepublish-trial.js';
 
+import { operationHash } from './_lib/ai/prepublish-trial-provider.js';
+
+// Read-only discovery. Never advertise a grant that is already consumed
+// or blocked by another unapproved reservation. The locked reserve/claim RPCs remain
+// authoritative for racing POSTs, including across separate workers.
+export async function inspectTrialAdmission(service, scope) {
+  const requestHash = operationHash(scope.actorId, scope.operationId);
+  const count = () =>
+    service
+      .from('novelight_ai_usage_requests')
+      .select('id', { head: true, count: 'exact' });
+  const [allowed, used] = await Promise.all([
+    service.rpc('novelight_ai_trial_allowed', {
+      p_actor_id: scope.actorId,
+      p_feature_key: scope.featureKey,
+      p_work_id: scope.workId,
+      p_request_hash: requestHash,
+      p_ceiling_micros: scope.capMicros
+    }),
+    count().eq('actor_id', scope.actorId).eq('request_hash', requestHash)
+  ]);
+  if (allowed.error || allowed.data !== true || used.error || used.count !== 0)
+    throw Error('AI_TRIAL_UNAVAILABLE');
+}
+
 const STAGES = new Set([
   'configuration',
   'authorization',
@@ -277,7 +302,10 @@ export function createPrepublishTrialHandler({
         let timer;
         try {
           const result = await Promise.race([
-            trial.inspect(token),
+            trial.inspect(token).then(async (info) => {
+              await inspectTrialAdmission(service, scope);
+              return info;
+            }),
             new Promise((_, reject) => {
               timer = globalThis.setTimeout(
                 () => reject(Error('AI_EXECUTION_INTERRUPTED')),
@@ -310,9 +338,12 @@ export function createPrepublishTrialHandler({
         Buffer.byteLength(JSON.stringify(body)) > 2048
       )
         return fail(400, 'AI_INVALID_INPUT');
+      // Never turn a caller-supplied ID into a new ledger identity.
+      if (body.operationId !== scope.operationId)
+        return fail(403, 'AI_ACCESS_DENIED');
       const result = await trial.execute(
         token,
-        body.operationId,
+        scope.operationId,
         body.selection,
         () => !controller.signal.aborted,
         controller.signal

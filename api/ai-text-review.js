@@ -211,6 +211,10 @@ export function createAiTextReviewHandler({
       )
         return fail(400, 'AI_INVALID_INPUT');
       body = globalThis.structuredClone(body);
+      // Prepublish dispatch is exclusive to the fixed grant. This general
+      // host issues fresh operation IDs and cannot enforce a single trial.
+      if (body.action === 'execute' && body.featureKey === 'prepublish-check')
+        return fail(404, 'AI_DISABLED');
       let executionEnabled =
         env.NOVELIGHT_AI_ENABLED === 'true' &&
         env.NOVELIGHT_AI_REVIEW_ENABLED === 'true' &&
@@ -478,11 +482,15 @@ export function createAiTextReviewHandler({
           timings,
           elapsedMs: now() - startedAt
         });
-      return res
-        .status(result.rejection ? 422 : 200)
-        .json(
-          body.action === 'prepare' ? { ...result, executionEnabled } : result
-        );
+      return res.status(result.rejection ? 422 : 200).json(
+        body.action === 'prepare'
+          ? {
+              ...result,
+              executionEnabled:
+                executionEnabled && body.featureKey !== 'prepublish-check'
+            }
+          : result
+      );
     } catch (error) {
       const code = error?.message;
       logDiagnostic({

@@ -7,6 +7,7 @@ import {
 } from './offline-evidence-review.js';
 import {
   createBoundTrialProvider,
+  createLocalPrepublishProvider,
   createExistingClaimVerifier
 } from './prepublish-trial-provider.js';
 import {
@@ -64,8 +65,23 @@ export function resolvePrepublishTrial(env, now = Date.now()) {
   } catch {
     deny();
   }
+  if (scope?.kind === 'local-prepublish-v1') deny();
+  return validateTrial(scope, env.VERCEL_GIT_COMMIT_SHA, env.VERCEL_URL, now);
+}
+
+export function resolveLocalPrepublishTrial(scope, sha) {
   if (
-    scope?.sha !== env.VERCEL_GIT_COMMIT_SHA ||
+    scope?.kind !== 'local-prepublish-v1' ||
+    !sha ||
+    scope.inputMicrosPerMillion !== 254100000 ||
+    scope.outputMicrosPerMillion !== 457380000
+  )
+    deny();
+  return validateTrial(scope, sha, null, Date.now());
+}
+function validateTrial(scope, sha, previewHost, now) {
+  if (
+    scope?.sha !== sha ||
     !/^[a-f0-9]{40}$/.test(scope?.sha || '') ||
     scope?.workId !== 5991 ||
     scope?.episodeId !== 8151 ||
@@ -94,8 +110,8 @@ export function resolvePrepublishTrial(env, now = Date.now()) {
     deny();
   return Object.freeze({
     ...scope,
-    previewHost: env.VERCEL_URL,
-    runtimeSha: env.VERCEL_GIT_COMMIT_SHA,
+    previewHost,
+    runtimeSha: sha,
     staging: 'wmlzjgvxgoyrovdhbqbg',
     featureKey: TRIAL_FEATURE
   });
@@ -163,7 +179,11 @@ export function createPrepublishTrial({
       return reviewOfflineEvidenceResponse(feature, input, response);
     }
   };
-  const guarded = createBoundTrialProvider({
+  const bind =
+    scope.kind === 'local-prepublish-v1'
+      ? (options) => createLocalPrepublishProvider(options, serviceClient)
+      : createBoundTrialProvider;
+  const guarded = bind({
     enabled: true,
     executionApproved: true,
     scope: {

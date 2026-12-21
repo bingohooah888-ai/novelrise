@@ -1,0 +1,298 @@
+// Private Windows launcher only. No HTTP listener, cookie or JWT handoff.
+import { createClient } from '@supabase/supabase-js';
+import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ANALYTICS_PROJECT } from '../api/_lib/ai/isolated-text-delegation.js';
+import { inspectTrialAdmission } from '../api/ai-prepublish-trial.js';
+import {
+  STAGING,
+  TRIAL_TEXT,
+  createPrepublishTrial,
+  createTrialOpenAiProvider,
+  createTrialReceiptRecorder,
+  resolveLocalPrepublishTrial
+} from '../api/_lib/ai/prepublish-trial.js';
+import {
+  operationHash,
+  TEXT_CARRIED_RESERVATION,
+  TEXT_BATCH_BUDGET
+} from '../api/_lib/ai/prepublish-trial-provider.js';
+import { evaluateOwnerSessionEvidence } from '../api/_lib/ai/owner-session-evidence.js';
+
+const requireCheck = (value) => {
+  if (!value) throw Error('denied');
+};
+const actor = TEXT_CARRIED_RESERVATION.actorId;
+const git = (...args) =>
+  execFileSync('git', args, {
+    encoding: 'utf8',
+    cwd: fileURLToPath(new URL('../', import.meta.url)),
+    windowsHide: true
+  }).trim();
+const options = {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false
+  },
+  global: {
+    fetch: (url, init) => {
+      const target = new URL(url);
+      requireCheck(
+        target.origin === STAGING &&
+          /^\/(auth\/v1\/|rest\/v1\/)/.test(target.pathname)
+      );
+      return fetch(url, {
+        ...init,
+        redirect: 'error',
+        signal: AbortSignal.any([
+          ...(init.signal ? [init.signal] : []),
+          AbortSignal.timeout(5000)
+        ])
+      });
+    }
+  }
+};
+async function run() {
+  const env = process.env;
+  requireCheck(
+    !env.VERCEL &&
+      !env.VERCEL_ENV &&
+      !env.SUPABASE_URL &&
+      !env.NOVELIGHT_STAGING_SUPABASE_URL &&
+      !env.NODE_OPTIONS &&
+      env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' &&
+      !['production', 'staging'].includes(env.NODE_ENV)
+  );
+  if (process.argv[2] === '--text') return { text: TRIAL_TEXT };
+  const { pub, srv, email, password, action } = JSON.parse(
+    readFileSync(0, 'utf8').replace(/^\uFEFF/, '')
+  );
+  requireCheck(
+    /^sb_secret_[\w-]+$/.test(srv) && /^sb_publishable_[\w-]+$/.test(pub)
+  );
+  const service = createClient(STAGING, srv, options);
+  const userClient = createClient(STAGING, pub, options);
+  const readScope = async () => {
+    const { data, error } = await service.rpc('novelight_ai_trial_scope');
+    requireCheck(!error);
+    return data;
+  };
+  const runtime = await service
+    .from('novelight_ai_runtime_settings')
+    .select(
+      'enabled,user_day_cap_micros,user_month_cap_micros,global_day_cap_micros,global_month_cap_micros'
+    )
+    .eq('singleton', 1)
+    .single();
+  requireCheck(
+    !runtime.error &&
+      runtime.data.enabled === false &&
+      Object.values(runtime.data).every((x) => x === false || x === 0)
+  );
+  const grant = await readScope();
+  if (action === 'status' && !grant) return { status: 'closed' };
+  const execute = action === 'execute';
+  requireCheck(['status', 'check', 'execute'].includes(action));
+  let scope;
+  if (grant) {
+    const sha = git('rev-parse', 'HEAD');
+    requireCheck(
+      !git(
+        'status',
+        '--porcelain',
+        '--',
+        'api',
+        'scripts/local-prepublish.mjs',
+        'scripts/local-prepublish.ps1',
+        'package.json',
+        'package-lock.json'
+      )
+    );
+    requireCheck(
+      grant.provider_project_id === ANALYTICS_PROJECT &&
+        grant.target === 'local-prepublish-v1' &&
+        grant.actor_id === actor &&
+        grant.work_id === 5991 &&
+        grant.episode_id === 8151 &&
+        grant.cap_micros === 250000000 &&
+        grant.sha === sha &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+          grant.operation_id
+        ) &&
+        grant.request_hash === operationHash(actor, grant.operation_id) &&
+        Date.parse(grant.issued_at) <= Date.now() &&
+        Date.parse(grant.expires_at) - Date.parse(grant.issued_at) <= 600000 &&
+        grant.prior_nano_usd === 630773300 &&
+        grant.remaining_nano_usd === 865209600 &&
+        grant.remaining_nano_usd >=
+          TEXT_BATCH_BUDGET.providerHoldMicroUSD * 1000 &&
+        Date.parse(grant.usage_checked_at) <= Date.now() &&
+        Date.now() - Date.parse(grant.usage_checked_at) <= 600000
+    );
+    scope = resolveLocalPrepublishTrial(
+      {
+        kind: grant.target,
+        actorId: actor,
+        operationId: grant.operation_id,
+        sha,
+        workId: 5991,
+        episodeId: 8151,
+        expiresAt: grant.expires_at,
+        providerProjectId: grant.provider_project_id,
+        providerPrerequisitesVerified: grant.provider_prerequisites_verified,
+        model: grant.model,
+        capMicros: grant.cap_micros,
+        maxOutputTokens: 4096,
+        inputMicrosPerMillion: 254100000,
+        outputMicrosPerMillion: 457380000
+      },
+      sha
+    );
+    await inspectTrialAdmission(service, scope);
+  }
+  const enabled =
+    !!scope &&
+    env.NOVELIGHT_LOCAL_PREPUBLISH === 'approved-once' &&
+    /^sk-proj-/.test(env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY || '') &&
+    [
+      'ENABLED',
+      'REVIEW_ENABLED',
+      'ADMIN_PREVIEW_ENABLED',
+      '020705_ONE_SHOT_ENABLED',
+      'TEXT_EXECUTION_ENABLED'
+    ].every((k) => env['NOVELIGHT_AI_' + k] === 'false');
+  if (action === 'status') return { status: enabled ? 'ready' : 'closed' };
+  requireCheck(!execute || enabled);
+  requireCheck(email && password && !/@example\.invalid$/i.test(email));
+  const { error } = await userClient.auth.signInWithPassword({
+    email,
+    password
+  });
+  requireCheck(!error);
+  let sid;
+  const checkSession = async () => {
+    const r = await service.rpc('novelight_ai_session_exists', {
+      p_actor_id: actor,
+      p_session_id: sid
+    });
+    requireCheck(!r.error);
+    return r.data;
+  };
+  const nonce = randomUUID();
+  async function authorize(token) {
+    requireCheck(token === nonce);
+    const [u, c, w, e] = await Promise.all([
+      userClient.auth.getUser(),
+      userClient.auth.getClaims(),
+      userClient
+        .from('novels')
+        .select('id')
+        .eq('id', 5991)
+        .eq('user_id', actor)
+        .maybeSingle(),
+      userClient
+        .from('episodes')
+        .select('id,status')
+        .eq('id', 8151)
+        .eq('novel_id', 5991)
+        .eq('user_id', actor)
+        .maybeSingle()
+    ]);
+    const user = u.data?.user,
+      claims = c.data?.claims;
+    requireCheck(
+      !u.error &&
+        !c.error &&
+        user?.id === actor &&
+        !user.is_anonymous &&
+        user.app_metadata?.internal_e2e === true &&
+        !/@example\.invalid$/i.test(user.email) &&
+        claims?.iss === STAGING + '/auth/v1' &&
+        claims.sub === actor &&
+        claims.session_id &&
+        (!sid || claims.session_id === sid)
+    );
+    sid = claims.session_id;
+    requireCheck(
+      w.data?.id === 5991 &&
+        e.data?.id === 8151 &&
+        ['draft', 'published'].includes(e.data.status) &&
+        (await checkSession()) === true &&
+        evaluateOwnerSessionEvidence({
+          actorId: actor,
+          claims,
+          sessionRow: { id: sid, user_id: actor },
+          epochSeconds: Math.floor(Date.now() / 1000)
+        })?.active
+    );
+    return true;
+  }
+  try {
+    await authorize(nonce);
+    if (!execute) return { status: 'verified' };
+    const recorder = createTrialReceiptRecorder({
+      scope,
+      serviceClient: service
+    });
+    let pending = Promise.resolve();
+    const provider = createTrialOpenAiProvider({
+      apiKey: env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY,
+      projectId: scope.providerProjectId,
+      fetchImpl: (url, opts) => {
+        requireCheck(
+          url === 'https://api.openai.com/v1/responses' &&
+            opts.method === 'POST'
+        );
+        return fetch(url, { ...opts, redirect: 'error' });
+      },
+      onReceipt: (raw) => {
+        pending = pending.then(() => recorder.record(raw));
+        return pending;
+      }
+    });
+    const trial = createPrepublishTrial({
+      scope,
+      serviceClient: service,
+      provider,
+      authorizeOwner: authorize,
+      settleUsage: async (args) => {
+        await pending;
+        return recorder.settle(args);
+      }
+    });
+    const signal = AbortSignal.timeout(75000);
+    try {
+      const result = await trial.execute(
+        nonce,
+        scope.operationId,
+        trial.selection,
+        () => !signal.aborted,
+        signal
+      );
+      await pending;
+      requireCheck(
+        recorder.receipt?.outcome === 'terminal_receipt' &&
+          result.result?.kind === 'prepublish_review_candidates'
+      );
+      await authorize(nonce);
+      return {
+        status: 'complete',
+        items: result.result.items.map((x) => x.observation)
+      };
+    } finally {
+      await pending;
+    }
+  } finally {
+    const logout = await userClient.auth.signOut({ scope: 'local' });
+    requireCheck(!logout.error && (!sid || (await checkSession()) === false));
+  }
+}
+try {
+  console.log(JSON.stringify(await run()));
+} catch {
+  console.log('{"status":"denied"}');
+  process.exitCode = 1;
+}
