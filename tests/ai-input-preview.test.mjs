@@ -740,3 +740,234 @@ test('loopback HTTP: 33 input routes, operator and admin boundaries, STOP and re
   await check(200);
   assert.equal(reads, 13);
 });
+
+test('verification only: internal account, private anchor, isolated read-only scope and revocation', async () => {
+  const { run, env, dependencies, state } = fixture();
+  const marker = 'a'.repeat(32),
+    draftId = '1',
+    first = '11',
+    second = '12',
+    inquiryId = '3';
+  const config = {
+    uid: ACTOR,
+    adminUid: ACTOR,
+    ...(() => {
+      const comment = '33333333-3333-4333-8333-333333333333',
+        body = '黒い王。',
+        title = '架空作品',
+        ep = (id, n, content) => ({
+          id,
+          novel_id: draftId,
+          title,
+          content,
+          episode_number: n,
+          status: 'published',
+          first_published_at: null,
+          scheduled_publish_at: null
+        });
+      return {
+        marker,
+        draftId,
+        inquiryId,
+        tables: {
+          novels: [
+            {
+              id: draftId,
+              title,
+              status: 'published',
+              content_rating: 'general',
+              first_published_at: null
+            }
+          ],
+          episodes: [ep(first, 1, '凛は門に立つ。'), ep(second, 2, body)],
+          novel_comments: [
+            {
+              id: comment,
+              novel_id: draftId,
+              body,
+              deleted_at: null,
+              author_hidden_at: null
+            }
+          ],
+          profiles: [{ plan: 'standard' }]
+        },
+        rpc: {
+          novelight_comment_feed: [
+            {
+              id: comment,
+              body,
+              is_spoiler: false,
+              is_hidden: false,
+              can_moderate: true
+            }
+          ],
+          novelight_reader_history_stats: {
+            semantics: { history_kind: 'first_valid_read_per_episode' },
+            summary: { valid_read_episode_count: 1 },
+            history: [
+              {
+                novel_id: draftId,
+                episode_id: first,
+                episode_number: 1,
+                first_valid_read_at: '2026-01-01T00:00:00Z'
+              }
+            ]
+          },
+          novelight_character_feed: [
+            {
+              id: 1,
+              name: '黒い王',
+              latest_episode_id: second,
+              appears_current_episode: true
+            }
+          ],
+          novelight_author_analytics_timeseries: Array.from(
+            { length: 7 },
+            (_, i) => ({
+              bucket_date: '2026-01-0' + (i + 1),
+              current_first_episode_reads_10s: 100,
+              current_continued_to_episode_2: 60,
+              previous_first_episode_reads_10s: 80,
+              previous_continued_to_episode_2: 40
+            })
+          ),
+          novelight_author_exposure_funnel_v2: [
+            {
+              novel_id: draftId,
+              first_episode_reads_10s: 100,
+              continued_to_episode_2: 60
+            }
+          ],
+          novelight_author_reader_cohorts: [
+            'new_to_work',
+            'returning_to_work'
+          ].map((cohort_group) => ({
+            novel_id: draftId,
+            days: 30,
+            cohort_group,
+            started: 100,
+            continued: 50
+          }))
+        }
+      };
+    })()
+  };
+  Object.assign(env, {
+    NOVELIGHT_AI_INPUT_VERIFICATION: JSON.stringify(config),
+    NOVELIGHT_AI_SECONDARY_INPUT_ENABLED: 'true',
+    NOVELIGHT_AI_INPUT_SOURCE_NOVEL_IDS: '["2"]'
+  });
+  const user = {
+    id: ACTOR,
+    app_metadata: { internal_e2e: true },
+    email: 'nl-input-' + ACTOR + '@example.invalid'
+  };
+  let anchor = true;
+  delete dependencies.checkSession;
+  env.SUPABASE_SECRET_KEY = 'sb_secret_test';
+  dependencies.createClientImpl = () => ({
+    rpc: async (name) => {
+      assert.equal(name, 'novelight_ai_session_exists');
+      return { data: state.active };
+    },
+    auth: {
+      getClaims: async () => ({
+        data: {
+          claims: {
+            iss: STAGING + '/auth/v1',
+            sub: ACTOR,
+            session_id: '99999999-9999-4999-8999-999999999999',
+            role: 'authenticated',
+            aud: 'authenticated',
+            iat: 1799999900,
+            exp: 1800000200
+          }
+        }
+      }),
+      getUser: async () => ({ data: { user } })
+    },
+    from(table) {
+      assert.equal(table, 'novels');
+      return {
+        select() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        maybeSingle() {
+          return {
+            data: anchor ? { id: 1, title: 'input-check-' + marker } : null
+          };
+        }
+      };
+    }
+  });
+  const { createHash } = await import('node:crypto');
+  const excerpt = {
+    reviewedBodyHash: createHash('sha256')
+      .update(JSON.stringify('黒い王。'))
+      .digest('hex'),
+    ranges: [{ offset: 0, length: 1 }],
+    privacyReviewed: true
+  };
+  const inputs = {
+    ...selections,
+    'analytics-copilot': { ...selections['work-analysis'], days: 7 },
+    'reader-dropoff-analysis': { ...selections['work-analysis'], days: 7 },
+    'author-growth-report': { novelId: '1', days: 7 },
+    'comment-summary': { novelId: '1', commentIds: [COMMENT] },
+    'comment-reply-assistant': { novelId: '1', commentId: COMMENT },
+    'comment-moderation': { commentId: COMMENT, ...excerpt },
+    'policy-risk-review': { episodeId: '12', ...excerpt },
+    'official-faq-assistant': { query: '投稿' }
+  };
+  const send = (key) =>
+    run(key, (req) => {
+      req.body.selection = inputs[key];
+    });
+  for (const key of [
+    'target-reader-analysis',
+    'analytics-copilot',
+    'reader-dropoff-analysis',
+    'author-growth-report',
+    'comment-summary',
+    'comment-reply-assistant',
+    'who-is-this-character',
+    'spoiler-safe-recap',
+    'spoiler-safe-glossary',
+    'spoiler-comment-detection',
+    'comment-moderation',
+    'policy-risk-review',
+    'official-faq-assistant'
+  ]) {
+    const r = await send(key);
+    assert.equal(r.statusCode, 200, key);
+    assert.deepEqual(r.body, {
+      featureKey: key,
+      verificationOnly: true,
+      synthetic: key !== 'official-faq-assistant',
+      aiEnabled: false
+    });
+  }
+  assert.equal(env.NOVELIGHT_ADMIN_USER_IDS, undefined);
+  const denied = async () =>
+    assert.equal((await send('official-faq-assistant')).statusCode, 403);
+  user.app_metadata.internal_e2e = false;
+  await denied();
+  user.app_metadata.internal_e2e = true;
+  anchor = false;
+  await denied();
+  anchor = true;
+  state.active = false;
+  await denied();
+  state.active = true;
+  env.NOVELIGHT_AI_INPUT_VERIFICATION = JSON.stringify({
+    ...config,
+    adminUid: null
+  });
+  await denied();
+  env.NOVELIGHT_AI_INPUT_VERIFICATION = JSON.stringify(config);
+  env.NOVELIGHT_AI_INPUT_EXPIRES_AT = '1800000000';
+  assert.equal((await send('official-faq-assistant')).statusCode, 404);
+});

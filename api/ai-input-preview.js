@@ -1,6 +1,7 @@
 // Formal input-only host. No Provider, execution method, persistence or budget.
 // Default OFF. The separately approved private boolean observer RPC is required;
 // absence never falls back to JWT decoding/getUser alone or raw auth access.
+import { verificationScope } from './_lib/ai/staging-input-verification.js';
 import { createClient } from '@supabase/supabase-js';
 import {
   applyAdminSecurityHeaders,
@@ -168,6 +169,7 @@ export function createAiInputPreviewHandler({
       }
       const pinned = globalThis.structuredClone(body);
       const secondary = isSecondaryInput(pinned.featureKey);
+      const verification = verificationScope(env, operator, pinned, isolated);
       const delegation = isolated
         ? createIsolatedTextDelegation({
             env,
@@ -280,6 +282,7 @@ export function createAiInputPreviewHandler({
             result.data.user.is_anonymous === true
           )
             throw Error('AI_ACCESS_DENIED');
+          verification?.verify(result.data.user);
           return result;
         },
         createAuthorClient: async () => client,
@@ -293,6 +296,28 @@ export function createAiInputPreviewHandler({
         },
         nowEpochSeconds
       };
+      let adminSource = observer;
+      if (verification) {
+        await dependencies.verifyUser(token);
+        const session = await dependencies.checkSession({
+          bearerToken: token,
+          actorId: operator,
+          novelId: pinned.selection.novelId
+        });
+        if (session?.active !== true) throw Error('AI_ACCESS_DENIED');
+        const snapshot = await verification.snapshots(client);
+        guardTime();
+        if (verification.simulated) {
+          dependencies.createAuthorClient = async () => snapshot;
+          dependencies.createReaderClient = async () => ({
+            ...snapshot,
+            auth: client.auth
+          });
+          adminSource = snapshot;
+        }
+      }
+      if (verification?.admin)
+        adminSource = verification.readOnly(adminSource, observer.auth);
       const owner = createOfflineOwnerEvidenceReader(dependencies);
       const readers = createOfflineConnectedReview({
         owner,
@@ -305,6 +330,8 @@ export function createAiInputPreviewHandler({
         };
         // Never let an inner authorization failure write a partial response.
         const silent = { setHeader() {}, status: denied };
+        if (verification && verification.admin !== admin) denied();
+        const adminEnv = verification?.adminEnv ?? env;
         const auth = admin ? { req, res: silent } : { token };
         // Search candidates are restricted to a server-supplied set.
         // The reader independently validates IDs, publication, rating and visibility.
@@ -319,9 +346,9 @@ export function createAiInputPreviewHandler({
         const prepare = createOfflineSecondaryInput({
           readers: secondaryReaders({
             author: client,
-            admin: observer,
+            admin: adminSource,
             sourceNovelIds,
-            env,
+            env: adminEnv,
             now: () => nowEpochSeconds() * 1000
           }),
           verifyScope: async () => {
@@ -336,7 +363,7 @@ export function createAiInputPreviewHandler({
                 req,
                 res: silent,
                 supabase: observer,
-                env
+                env: adminEnv
               });
               if (user?.id !== operator) denied();
             }
@@ -370,6 +397,20 @@ export function createAiInputPreviewHandler({
       }
       guardTime();
       // No prompt, content, raw error, session identifier or Provider response.
+      if (verification) {
+        if (
+          !/^[a-f0-9]{64}$/.test(
+            prepared?.sourceHash ?? prepared?.requestHash ?? ''
+          )
+        )
+          throw Error('AI_ACCESS_DENIED');
+        return res.status(200).json({
+          featureKey: pinned.featureKey,
+          verificationOnly: true,
+          synthetic: verification.simulated,
+          aiEnabled: false
+        });
+      }
       if (secondary) return res.status(200).json(prepared);
       return res.status(200).json({
         featureKey: pinned.featureKey,

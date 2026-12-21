@@ -8,6 +8,9 @@
     }
   },
   "functions": {
+    "api/ai-input-preview.js": {
+      "includeFiles": "{content-guidelines.html,novelight-help.js,novel-edit.html}"
+    },
     "api/ai-text-review.js": {
       "maxDuration": 150
     },
