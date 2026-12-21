@@ -263,14 +263,14 @@ async function review(server, body, answer, live) {
           };
         })(),
         new Promise((_, reject) => {
-          timer = setTimeout(
+          timer = globalThis.setTimeout(
             () => reject(Error('AI_EXECUTION_INTERRUPTED')),
             remaining
           );
         })
       ]);
     } finally {
-      clearTimeout(timer);
+      globalThis.clearTimeout(timer);
     }
   }
   const runtime = live

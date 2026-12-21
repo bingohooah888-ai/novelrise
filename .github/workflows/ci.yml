@@ -213,6 +213,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      - name: Install locked Playwright dependencies for the image screen test
+        run: npm ci --prefix tests/e2e --ignore-scripts --no-audit
+
       - name: Run Node test suite
         run: npm test
 

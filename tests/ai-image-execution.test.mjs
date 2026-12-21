@@ -150,7 +150,7 @@ function fixture(overrides = {}) {
               id: row.id,
               trial_receipt: state.mismatch
                 ? {}
-                : structuredClone(row.trial_receipt)
+                : globalThis.structuredClone(row.trial_receipt)
             }
           };
         }
@@ -232,7 +232,7 @@ function fixture(overrides = {}) {
       if (state.delay) state.clock += state.delay;
       const body = responseBody();
       state.mutateBody?.(body);
-      return new Response(JSON.stringify(body), {
+      return new globalThis.Response(JSON.stringify(body), {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
@@ -439,7 +439,7 @@ test('image-specific finite time profile allows45s Provider but rejects60s overr
 test('disconnect retains unknown reservation but known receipt settles once without delivering or resending', async () => {
   for (const known of [false, true]) {
     const f = fixture();
-    const controller = new AbortController();
+    const controller = new globalThis.AbortController();
     if (known) f.state.onReceipt = () => controller.abort();
     else
       f.state.onFetch = () => {
@@ -449,7 +449,7 @@ test('disconnect retains unknown reservation but known receipt settles once with
     const input = { ...(await f.input()), signal: controller.signal };
     await assert.rejects(f.api.execute(input));
     // Receipt cleanup is deliberately independent of the disconnected screen.
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => globalThis.setImmediate(resolve));
     const row = f.state.rows.values().next().value;
     assert.equal(row.status, known ? 'settled' : 'reserved');
     assert.equal(f.state.settlements, known ? 1 : 0);
@@ -500,7 +500,9 @@ test('new image composition reaches existing Chrome screen, metadata readback th
     response.reviewed.png.every((byte) => byte === 0),
     true
   );
-  const require = createRequire(new URL('./e2e/package.json', import.meta.url));
+  const require = createRequire(
+    new globalThis.URL('./e2e/package.json', import.meta.url)
+  );
   const { chromium } = require('@playwright/test');
   const browser = await chromium.launch({
     channel: 'chrome',
@@ -518,13 +520,13 @@ test('new image composition reaches existing Chrome screen, metadata readback th
     );
     await page.addScriptTag({
       content: await readFile(
-        new URL('../novelight-ai-review-result.js', import.meta.url),
+        new globalThis.URL('../novelight-ai-review-result.js', import.meta.url),
         'utf8'
       )
     });
     const proof = await page.evaluate(
       async ({ dto, selection }) => {
-        const root = document.querySelector('#result');
+        const root = globalThis.document.querySelector('#result');
         const screen =
           globalThis.NovelightAiReviewResult.createScreenController(
             root,
@@ -538,7 +540,9 @@ test('new image composition reaches existing Chrome screen, metadata readback th
         });
         const img = root.querySelector('img');
         const url = img?.src;
-        const readable = url ? await fetch(url).then((r) => r.ok) : false;
+        const readable = url
+          ? await globalThis.fetch(url).then((r) => r.ok)
+          : false;
         // This is a synthetic sequence test, never an actual visual quality PASS.
         const store = new Map();
         store.set(
@@ -555,7 +559,7 @@ test('new image composition reaches existing Chrome screen, metadata readback th
         screen.clear();
         let revoked = false;
         try {
-          await fetch(url);
+          await globalThis.fetch(url);
         } catch {
           revoked = true;
         }

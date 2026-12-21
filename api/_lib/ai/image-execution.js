@@ -174,8 +174,8 @@ function createBoundedOpenAIImageProvider({
       )
         deny();
       attempted = true;
-      const signal = AbortSignal.any([
-        AbortSignal.timeout(args.timeoutMs),
+      const signal = globalThis.AbortSignal.any([
+        globalThis.AbortSignal.timeout(args.timeoutMs),
         ...(args.signal ? [args.signal] : [])
       ]);
       const deadline = now() + args.timeoutMs;
@@ -477,7 +477,7 @@ export function createImageExecution({
       )
         deny();
       consumed = true;
-      const pinned = structuredClone(selection);
+      const pinned = globalThis.structuredClone(selection);
       const p = await prepare(pinned, auth);
       if (p.sourceHash !== sourceHash) deny('AI_IMAGE_SOURCE_CHANGED');
       if (!isCurrent() || signal?.aborted) deny();

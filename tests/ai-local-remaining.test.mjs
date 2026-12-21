@@ -478,7 +478,11 @@ for (const [feature, role, selection] of isolatedCases)
         [binding, 'sourceRole', role === 'admin' ? 'reader' : 'admin'],
         [process.env, 'NOVELIGHT_LOCAL_ISOLATED_FEATURE', other],
         [process.env, 'NOVELIGHT_LOCAL_ISOLATED_FEATURE', undefined],
-        [process.env, 'NOVELIGHT_LOCAL_' + role.toUpperCase() + '_ID', commentId],
+        [
+          process.env,
+          'NOVELIGHT_LOCAL_' + role.toUpperCase() + '_ID',
+          commentId
+        ],
         [process.env, 'VERCEL', '1']
       ]) {
         const before = obj[key];
