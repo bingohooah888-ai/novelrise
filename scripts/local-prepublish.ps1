@@ -1,6 +1,8 @@
 #requires -Version 7.2
 param([switch]$CheckOnly)
 $ErrorActionPreference='Stop'
+# Detached Windows PowerShell hosts can otherwise decode Node output as OEM text.
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 if ($env:NODE_OPTIONS -or $env:NODE_TLS_REJECT_UNAUTHORIZED -eq '0' -or $env:VERCEL -or $env:VERCEL_ENV) { throw 'Unsafe runtime' }
 $runner=Join-Path $PSScriptRoot 'local-prepublish.mjs'
 function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password) {
@@ -39,7 +41,7 @@ $title=Add-TrialControl Label 'NOVELIGHT    /    投稿前チェック' 24 16 56
 $title.Font=[Drawing.Font]::new('Yu Gothic UI',17,[Drawing.FontStyle]::Bold)
 $notice=Add-TrialControl Label "運営者本人限定   ·   Staging 専用   ·   本番の資格は入力しないでください。`n接続先   https://wmlzjgvxgoyrovdhbqbg.supabase.co" 24 60 560 52
 $sample=(node $runner --text | ConvertFrom-Json).text
-if (!$sample){throw 'No fixed input'}
+if (!$sample -or !$sample.StartsWith('架空の村に')){throw 'No fixed input'}
 $fixture=Add-TrialControl Label $sample 24 118 560 94
 $fixture.Padding=[Windows.Forms.Padding]::new(10)
 $fixture.BackColor=[Drawing.Color]::White
@@ -94,7 +96,12 @@ function Submit-Trial([string]$action) {
 }
 $check.Add_Click({Submit-Trial 'check'})
 $run.Add_Click({Submit-Trial 'execute'})
-$form.Add_Shown({$form.Refresh();Get-TrialReadiness})
+$form.Add_Shown({
+  $form.Show()
+  $form.Activate()
+  $form.Refresh()
+  Get-TrialReadiness
+})
 try {
   if ($CheckOnly) {
     Get-TrialReadiness
