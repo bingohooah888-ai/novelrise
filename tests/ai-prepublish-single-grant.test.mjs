@@ -149,15 +149,16 @@ test('native trial binds the local grant and never resends after restart or gran
   });
   for (const k of keys) delete process.env[k];
   for (const k of flags) process.env[k] = 'false';
-  const actor = TEXT_CARRIED_RESERVATION.actorId;
+  const actor = actorId;
+  const selection = { novelId: '7072', episodeIds: ['9324'] };
   const sha = 'a'.repeat(40);
   const scope = resolveLocalPrepublishTrial(
     {
       kind: 'local-prepublish-v1',
       sha,
       actorId: actor,
-      workId: 5991,
-      episodeId: 8151,
+      workId: 7072,
+      episodeId: 9324,
       operationId,
       expiresAt: new Date(Date.now() + 300000).toISOString(),
       model: 'gpt-5.6-luna',
@@ -180,7 +181,9 @@ test('native trial binds the local grant and never resends after restart or gran
     provider_project_id: ANALYTICS_PROJECT,
     provider_prerequisites_verified: true,
     model: scope.model,
-    episode_id: 8151,
+    work_id: 7072,
+    episode_id: 9324,
+    cap_micros: 250000000,
     prior_nano_usd: 630773300,
     remaining_nano_usd: 865209600,
     usage_checked_at: new Date().toISOString()
@@ -233,9 +236,9 @@ test('native trial binds the local grant and never resends after restart or gran
       return { data: true };
     }
   };
-  const create = () =>
+  const create = (target = scope) =>
     createPrepublishTrial({
-      scope,
+      scope: target,
       serviceClient,
       authorizeOwner: async (token) => token === 'local-verified-nonce',
       provider: {
@@ -255,6 +258,11 @@ test('native trial binds the local grant and never resends after restart or gran
   process.env.VERCEL = '1';
   assert.throws(create);
   delete process.env.VERCEL;
+  assert.throws(() =>
+    create({ ...scope, actorId: TEXT_CARRIED_RESERVATION.actorId })
+  );
+  assert.throws(() => create({ ...scope, workId: 5991 }));
+  assert.throws(() => create({ ...scope, episodeId: 8151 }));
   const run = () =>
     create().execute(
       'local-verified-nonce',

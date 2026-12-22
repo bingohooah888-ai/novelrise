@@ -1,7 +1,7 @@
 // Private Windows launcher only. No HTTP listener, cookie or JWT handoff.
 import { createClient } from '@supabase/supabase-js';
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ANALYTICS_PROJECT } from '../api/_lib/ai/isolated-text-delegation.js';
@@ -16,7 +16,7 @@ import {
 } from '../api/_lib/ai/prepublish-trial.js';
 import {
   operationHash,
-  TEXT_CARRIED_RESERVATION,
+  LOCAL_DRAFT,
   TEXT_BATCH_BUDGET
 } from '../api/_lib/ai/prepublish-trial-provider.js';
 import { evaluateOwnerSessionEvidence } from '../api/_lib/ai/owner-session-evidence.js';
@@ -24,7 +24,28 @@ import { evaluateOwnerSessionEvidence } from '../api/_lib/ai/owner-session-evide
 const requireCheck = (value) => {
   if (!value) throw Error('denied');
 };
-const actor = TEXT_CARRIED_RESERVATION.actorId;
+const { workId, episodeId } = LOCAL_DRAFT;
+const digest = (value) => createHash('sha256').update(value).digest('hex');
+const ownerIdMatches = (id) =>
+  typeof id === 'string' &&
+  digest(id) ===
+    'd67f8174e98f0df7e13e2341d3a40e24bd782f65acff77ae25f73686f960dccd';
+function ownerMatches(user) {
+  return (
+    ownerIdMatches(user?.id) &&
+    user.role === 'authenticated' &&
+    !!user.email_confirmed_at &&
+    user.is_anonymous === false &&
+    user.app_metadata?.internal_e2e === undefined &&
+    digest(
+      [
+        user.id,
+        user.email?.toLowerCase(),
+        user.app_metadata?.novelight_setup_id
+      ].join(':')
+    ) === '21606ee6692ec58ece4780be3b6b2aa1b6097ad8db073f2a4e02db8b833bddd9'
+  );
+}
 const git = (...args) =>
   execFileSync('git', args, {
     encoding: 'utf8',
@@ -98,6 +119,7 @@ async function run() {
   requireCheck(['status', 'check', 'execute'].includes(action));
   let scope;
   if (grant) {
+    const actor = grant.actor_id;
     const sha = git('rev-parse', 'HEAD');
     requireCheck(
       !git(
@@ -114,9 +136,9 @@ async function run() {
     requireCheck(
       grant.provider_project_id === ANALYTICS_PROJECT &&
         grant.target === 'local-prepublish-v1' &&
-        grant.actor_id === actor &&
-        grant.work_id === 5991 &&
-        grant.episode_id === 8151 &&
+        ownerIdMatches(actor) &&
+        grant.work_id === workId &&
+        grant.episode_id === episodeId &&
         grant.cap_micros === 250000000 &&
         grant.sha === sha &&
         /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
@@ -138,8 +160,8 @@ async function run() {
         actorId: actor,
         operationId: grant.operation_id,
         sha,
-        workId: 5991,
-        episodeId: 8151,
+        workId,
+        episodeId,
         expiresAt: grant.expires_at,
         providerProjectId: grant.provider_project_id,
         providerPrerequisitesVerified: grant.provider_prerequisites_verified,
@@ -167,11 +189,12 @@ async function run() {
   if (action === 'status') return { status: enabled ? 'ready' : 'closed' };
   requireCheck(!execute || enabled);
   requireCheck(email && password && !/@example\.invalid$/i.test(email));
-  const { error } = await userClient.auth.signInWithPassword({
+  const { data: signed, error } = await userClient.auth.signInWithPassword({
     email,
     password
   });
   requireCheck(!error);
+  const actor = signed?.user?.id;
   let sid;
   const checkSession = async () => {
     const r = await service.rpc('novelight_ai_session_exists', {
@@ -189,15 +212,15 @@ async function run() {
       userClient.auth.getClaims(),
       userClient
         .from('novels')
-        .select('id')
-        .eq('id', 5991)
+        .select('id,status')
+        .eq('id', workId)
         .eq('user_id', actor)
         .maybeSingle(),
       userClient
         .from('episodes')
         .select('id,status')
-        .eq('id', 8151)
-        .eq('novel_id', 5991)
+        .eq('id', episodeId)
+        .eq('novel_id', workId)
         .eq('user_id', actor)
         .maybeSingle()
     ]);
@@ -207,8 +230,8 @@ async function run() {
       !u.error &&
         !c.error &&
         user?.id === actor &&
-        !user.is_anonymous &&
-        user.app_metadata?.internal_e2e === true &&
+        ownerMatches(user) &&
+        (!scope || scope.actorId === actor) &&
         !/@example\.invalid$/i.test(user.email) &&
         claims?.iss === STAGING + '/auth/v1' &&
         claims.sub === actor &&
@@ -217,9 +240,10 @@ async function run() {
     );
     sid = claims.session_id;
     requireCheck(
-      w.data?.id === 5991 &&
-        e.data?.id === 8151 &&
-        ['draft', 'published'].includes(e.data.status) &&
+      w.data?.id === workId &&
+        w.data.status === 'draft' &&
+        e.data?.id === episodeId &&
+        e.data.status === 'draft' &&
         (await checkSession()) === true &&
         evaluateOwnerSessionEvidence({
           actorId: actor,
@@ -231,6 +255,9 @@ async function run() {
     return true;
   }
   try {
+    requireCheck(
+      ownerMatches(signed.user) && (!scope || scope.actorId === actor)
+    );
     await authorize(nonce);
     if (!execute) return { status: 'verified' };
     const recorder = createTrialReceiptRecorder({

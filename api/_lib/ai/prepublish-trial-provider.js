@@ -17,6 +17,8 @@ export const TEXT_BATCH_BUDGET = Object.freeze({
   reservationMicros: 250000000,
   maxRuntimeCapMicros: 338886259
 });
+// The owner draft is separate from the historical accounting identity.
+export const LOCAL_DRAFT = Object.freeze({ workId: 7072, episodeId: 9324 });
 // A single, separately approved Staging carry-over. This does not settle,
 // release or reuse the old operation. Its full ceiling remains in every cap,
 // even after a later evidence-based settlement. No other unknown is exempt.
@@ -239,9 +241,9 @@ export function createLocalPrepublishProvider(options, service) {
     ].every((k) => process.env['NOVELIGHT_AI_' + k] === 'false') ||
     s?.providerProjectId !== ANALYTICS_PROJECT ||
     s?.kind !== 'local-prepublish-v1' ||
-    s.actorId !== TEXT_CARRIED_RESERVATION.actorId ||
-    s.workId !== 5991 ||
-    s.episodeId !== 8151 ||
+    s.actorId === TEXT_CARRIED_RESERVATION.actorId ||
+    s.workId !== LOCAL_DRAFT.workId ||
+    s.episodeId !== LOCAL_DRAFT.episodeId ||
     s.capMicros !== 250000000 ||
     s.maxOutputTokens !== 4096 ||
     Date.parse(s.expiresAt) - Date.now() > 600000
@@ -264,7 +266,9 @@ export function createLocalPrepublishProvider(options, service) {
           data.provider_project_id === s.providerProjectId &&
           data.provider_prerequisites_verified === true &&
           data.model === s.model &&
-          data.episode_id === 8151 &&
+          data.work_id === s.workId &&
+          data.episode_id === s.episodeId &&
+          data.cap_micros === s.capMicros &&
           data.prior_nano_usd === 630773300 &&
           data.remaining_nano_usd === 865209600 &&
           Date.parse(data.usage_checked_at) <= Date.now() &&

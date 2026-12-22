@@ -6,6 +6,7 @@ import {
   reviewOfflineEvidenceResponse
 } from './offline-evidence-review.js';
 import {
+  LOCAL_DRAFT,
   createBoundTrialProvider,
   createLocalPrepublishProvider,
   createExistingClaimVerifier
@@ -80,11 +81,12 @@ export function resolveLocalPrepublishTrial(scope, sha) {
   return validateTrial(scope, sha, null, Date.now());
 }
 function validateTrial(scope, sha, previewHost, now) {
+  const local = scope?.kind === 'local-prepublish-v1';
   if (
     scope?.sha !== sha ||
     !/^[a-f0-9]{40}$/.test(scope?.sha || '') ||
-    scope?.workId !== 5991 ||
-    scope?.episodeId !== 8151 ||
+    scope?.workId !== (local ? LOCAL_DRAFT.workId : 5991) ||
+    scope?.episodeId !== (local ? LOCAL_DRAFT.episodeId : 8151) ||
     scope?.model !== 'gpt-5.6-luna' ||
     scope?.capMicros !== TRIAL_CAP_MICROS ||
     scope?.maxOutputTokens !== 4096 ||
