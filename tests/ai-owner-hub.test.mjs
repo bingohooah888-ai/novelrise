@@ -12,7 +12,10 @@ import {
   LOCAL_DRAFT as draft,
   TEXT_CARRIED_RESERVATION as c
 } from '../api/_lib/ai/prepublish-trial-provider.js';
-import { TRIAL_TEXT } from '../api/_lib/ai/prepublish-trial.js';
+import {
+  TRIAL_TEXT,
+  trialUsageNanoUsd
+} from '../api/_lib/ai/prepublish-trial.js';
 const actor = 'aaaaaaaa-1111-4321-8345-0123456789ab';
 const old = {
   id: c.id,
@@ -46,6 +49,66 @@ const first = {
     cacheWriteTokens: null
   }
 };
+test('Luna cache accounting partitions ordinary reads and writes, without charging the baseline twice', () => {
+  const receipt = {
+    ...first.trial_receipt,
+    responseId: 'resp_thumbnail',
+    inputTokens: 2184,
+    outputTokens: 318,
+    cacheWriteTokens: 2181
+  };
+  const row = {
+    ...first,
+    id: 'thumb',
+    feature_key: 'thumbnail-coordinator',
+    trial_receipt: receipt,
+    charged_micros: 700402
+  };
+  const state = reconcile(actor, old, [first, row]);
+  assert.equal(state.providerNanoUsd, 3 * 200 + 2181 * 250 + 318 * 1200);
+  assert.equal(state.remaining, budget.remaining - 3032044);
+  assert.equal(state.prior, budget.prior + 3032044);
+  assert.equal(nextWindow(state).alternatives.includes(row.feature_key), false);
+  assert.equal(trialUsageNanoUsd({ ...receipt, cacheWriteTokens: 0 }), 818400);
+  assert.equal(
+    trialUsageNanoUsd({
+      ...receipt,
+      cachedInputTokens: 1024,
+      cacheWriteTokens: 1157
+    }),
+    3 * 200 + 1024 * 20 + 1157 * 250 + 318 * 1200
+  );
+  for (const n of [272000, 272001]) {
+    const long = n > 272000;
+    assert.equal(
+      trialUsageNanoUsd({
+        ...receipt,
+        inputTokens: n,
+        cachedInputTokens: n - 2181
+      }),
+      ((n - 2181) * 20 + 2181 * 250) * (long ? 2 : 1) +
+        318 * (long ? 1800 : 1200)
+    );
+  }
+  for (const patch of [
+    { cachedInputTokens: 4 },
+    { cacheWriteTokens: -1 },
+    { cacheWriteTokens: 0.1 },
+    { cacheWriteTokens: '2181' },
+    { cacheWriteTokens: null },
+    { cacheWriteTokens: 2185 }
+  ]) {
+    assert.throws(() =>
+      reconcile(actor, old, [
+        first,
+        { ...row, trial_receipt: { ...receipt, ...patch } }
+      ])
+    );
+  }
+  assert.throws(() =>
+    reconcile(actor, old, [first, { ...row, charged_micros: 700401 }])
+  );
+});
 function harness() {
   const novel = {
     id: draft.workId,
@@ -181,6 +244,7 @@ test('carry, prior settlement, per-feature replay across operation IDs, unknown 
     trial_receipt: {
       ...first.trial_receipt,
       responseId: 'resp_next',
+      cacheWriteTokens: 0,
       inputTokens: 410000,
       outputTokens: 0
     },

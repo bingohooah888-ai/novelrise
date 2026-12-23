@@ -45,7 +45,63 @@ const scope = {
     .digest('hex')
 };
 
+test('Luna cache receipt validates write lifetime and totals before a single settlement', async () => {
+  const split = { ttl_30m_tokens: 2181, ttl_12h_tokens: 0 };
+  const details = {
+    cached_tokens: 0,
+    cache_write_tokens: 2181,
+    cache_write_tokens_details: split
+  };
+  const usage = {
+    input_tokens: 2184,
+    output_tokens: 318,
+    total_tokens: 2502,
+    input_tokens_details: details
+  };
+  async function record(patch, valid) {
+    const f = fixture({ usage: { ...usage, ...patch } });
+    if (valid) {
+      await f.run();
+      assert.equal(f.inspect().settlements, 1);
+      assert.equal(
+        f.inspect().row.trial_receipt.cacheWriteTokens,
+        (patch.input_tokens_details ?? details).cache_write_tokens
+      );
+    } else {
+      await assert.rejects(f.run);
+      assert.equal(f.inspect().settlements, 0);
+      assert.equal(f.inspect().row.status, 'reserved');
+      assert.equal(f.inspect().row.trial_receipt.outcome, 'headers_received');
+    }
+  }
+  await record({}, true);
+  await record(
+    { input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
+    true
+  );
+  await record(
+    { input_tokens_details: { cached_tokens: 0, cache_write_tokens: 2181 } },
+    true
+  );
+  await record({ total_tokens: 2501 }, false);
+  for (const invalid of [
+    null,
+    {},
+    { ...details, cached_tokens: 4 },
+    {
+      ...details,
+      cache_write_tokens_details: { ...split, ttl_30m_tokens: 2180 }
+    },
+    {
+      ...details,
+      cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 2181 }
+    }
+  ])
+    await record({ input_tokens_details: invalid }, false);
+});
+
 function fixture({
+  usage,
   late = false,
   disconnect = false,
   refuse = false,
@@ -87,7 +143,7 @@ function fixture({
       assert.ok(row.trial_receipt?.outcome === 'terminal_receipt');
       if (refuse) return { data: false };
       assert.equal(args.p_reservation_id, id);
-      assert.equal(args.p_charged_micros, 256641);
+      assert.equal(args.p_charged_micros, usage ? 700402 : 256641);
       row.status = 'settled';
       row.charged = args.p_charged_micros;
       return { data: true };
@@ -126,7 +182,7 @@ function fixture({
             model: scope.model,
             service_tier: 'default',
             output_text: empty ? '' : '{"items":[]}',
-            usage: {
+            usage: usage ?? {
               input_tokens: badUsage ? -1 : 245,
               output_tokens: 425,
               input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 }
@@ -170,6 +226,7 @@ function fixture({
           model: scope.model,
           inputMicrosPerMillion: scope.inputMicrosPerMillion,
           outputMicrosPerMillion: scope.outputMicrosPerMillion,
+          ...(usage ? { maxInputTokens: 922000 } : {}),
           maxOutputTokens: 4096,
           timeoutMs: 20000,
           priceValidUntil: scope.expiresAt

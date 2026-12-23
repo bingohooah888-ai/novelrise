@@ -13,6 +13,7 @@ import {
   isCarriedTextReservation
 } from '../api/_lib/ai/prepublish-trial-provider.js';
 import {
+  trialUsageNanoUsd,
   TRIAL_TEXT,
   TRIAL_MAX_INPUT_TOKENS,
   TRIAL_CAP_MICROS
@@ -150,6 +151,7 @@ export function reconcile(actor, prior, rows) {
   const receipts = new Set();
   let totalMicros = budget.baselineMicros;
   let delta = 0;
+  let providerNanoUsd = 0;
   for (const row of rows) {
     const key = row.feature_key;
     if (
@@ -169,25 +171,17 @@ export function reconcile(actor, prior, rows) {
     const r = row.trial_receipt;
     if (
       r?.outcome !== 'terminal_receipt' ||
-      !/^resp_[A-Za-z0-9_-]{1,150}$/.test(r.responseId || '') ||
-      receipts.has(r.responseId) ||
-      r.model !== 'gpt-5.6-luna' ||
-      r.serviceTier !== 'default' ||
-      !Number.isSafeInteger(r.inputTokens) ||
-      r.inputTokens < 0 ||
-      r.inputTokens > TRIAL_MAX_INPUT_TOKENS ||
-      !Number.isSafeInteger(r.outputTokens) ||
-      r.outputTokens < 0 ||
-      r.outputTokens > 4096 ||
-      !Number.isSafeInteger(r.cachedInputTokens) ||
-      r.cachedInputTokens < 0 ||
-      r.cachedInputTokens > r.inputTokens ||
-      (r.cacheWriteTokens !== null && r.cacheWriteTokens !== 0)
+      typeof r.responseId !== 'string' ||
+      !/^resp_[A-Za-z0-9_-]{1,150}$/.test(r.responseId) ||
+      receipts.has(r.responseId)
     )
       stop();
+    const official = trialUsageNanoUsd(r);
     if (key === 'prepublish-check') {
       if (
         r.inputTokens !== 320 ||
+        r.cachedInputTokens !== 0 ||
+        (r.cacheWriteTokens !== null && r.cacheWriteTokens !== 0) ||
         r.outputTokens !== 188 ||
         row.charged_micros !== 167300
       )
@@ -202,9 +196,14 @@ export function reconcile(actor, prior, rows) {
         stop();
       // Full existing internal safety coefficients, rounded up per request.
       totalMicros += row.charged_micros;
-      delta += Math.ceil(
+      const debit = Math.ceil(
         (row.charged_micros * 1000) / TEXT_BATCH_BUDGET.coefficientRatio
       );
+      // The existing SQL debit already covers the provider cost. Never add
+      // the write premium to it again, or release the safety margin.
+      if (official > debit || official > budget.hold) stop();
+      providerNanoUsd += official;
+      delta += debit;
       if (
         row.charged_micros !==
         Math.ceil(
@@ -219,6 +218,7 @@ export function reconcile(actor, prior, rows) {
   if (!used.has('prepublish-check') || delta > budget.remaining) stop();
   return {
     used,
+    providerNanoUsd,
     totalMicros,
     prior: budget.prior + delta,
     remaining: budget.remaining - delta

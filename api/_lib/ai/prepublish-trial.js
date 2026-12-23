@@ -21,6 +21,39 @@ export const TRIAL_FEATURE = 'prepublish-check';
 // Provider-enforced input limit, not an estimate of this fixture's tokens.
 export const TRIAL_MAX_INPUT_TOKENS = 922000;
 export const TRIAL_CAP_MICROS = 250000000;
+
+// GPT-5.6 Luna, standard Responses, text only. USD per million tokens
+// expressed as integer nano-USD per token. The request uses the default 30m
+// TTL, never 12h. See https://developers.openai.com/api/docs/guides/prompt-caching
+// and https://developers.openai.com/api/docs/models/gpt-5.6-luna
+export function trialUsageNanoUsd({
+  model,
+  serviceTier,
+  inputTokens: input,
+  outputTokens: output,
+  cachedInputTokens: read,
+  cacheWriteTokens: written
+}) {
+  const write = written === null && input < 1024 ? 0 : written;
+  if (
+    model !== 'gpt-5.6-luna' ||
+    serviceTier !== 'default' ||
+    ![input, output, read, write].every(
+      (n) => Number.isSafeInteger(n) && n >= 0
+    ) ||
+    input > TRIAL_MAX_INPUT_TOKENS ||
+    output > 4096 ||
+    read > input ||
+    write > input - read
+  )
+    throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
+  const long = input > 272000;
+  const ordinary = input - read - write;
+  return (
+    (ordinary * 200 + read * 20 + write * 250) * (long ? 2 : 1) +
+    output * (long ? 1800 : 1200)
+  );
+}
 // Sequential phase budgets total72s, within75s absolute execution. Only known
 // receipt cleanup may use another10s; Vercel90s and browser95s bound the host.
 export const TRIAL_TIMING = Object.freeze({
@@ -381,31 +414,40 @@ export function createTrialReceiptRecorder({
       const usage = raw.usage;
       const input = usage?.input_tokens;
       const output = usage?.output_tokens;
-      const cached = usage?.input_tokens_details?.cached_tokens ?? 0;
-      const written = usage?.input_tokens_details?.cache_write_tokens ?? null;
+      const details = usage?.input_tokens_details;
+      const cached =
+        details?.cached_tokens === undefined && input < 1024
+          ? 0
+          : details?.cached_tokens;
+      const written =
+        details?.cache_write_tokens === undefined
+          ? null
+          : details.cache_write_tokens;
+      const split = details?.cache_write_tokens_details;
       if (
         terminal &&
         (!/^resp_[A-Za-z0-9_-]{1,150}$/.test(raw.responseId || '') ||
           raw.model !== scope.model ||
           raw.status !== 'completed' ||
           raw.serviceTier !== 'default' ||
-          !Number.isSafeInteger(input) ||
-          input < 0 ||
-          input > TRIAL_MAX_INPUT_TOKENS ||
-          !Number.isSafeInteger(output) ||
-          output < 0 ||
           output > scope.maxOutputTokens ||
-          !Number.isSafeInteger(cached) ||
-          cached < 0 ||
-          cached > input ||
-          (written !== null &&
-            (!Number.isSafeInteger(written) || written < 0 || written > input)))
+          (usage?.total_tokens !== undefined &&
+            usage.total_tokens !== input + output) ||
+          (details !== undefined &&
+            (!details ||
+              typeof details !== 'object' ||
+              Array.isArray(details))) ||
+          details?.cache_write_tokens === null ||
+          (split !== undefined &&
+            (split?.ttl_30m_tokens !== written ||
+              split?.ttl_12h_tokens !== 0 ||
+              written === null)))
       )
         throw Error('AI_PROVIDER_OUTCOME_UNCONFIRMED');
       const requestId = /^req_[A-Za-z0-9_-]{1,150}$/.test(raw.requestId || '')
         ? raw.requestId
         : null;
-      receipt = terminal
+      const candidate = terminal
         ? {
             outcome: 'terminal_receipt',
             responseId: raw.responseId,
@@ -422,6 +464,10 @@ export function createTrialReceiptRecorder({
             requestId,
             httpStatus: Number.isInteger(raw.httpStatus) ? raw.httpStatus : null
           };
+      // Reject ambiguous or overlapping counts before saving a terminal
+      // receipt or settling. The existing reservation stays fully held.
+      if (terminal) trialUsageNanoUsd(candidate);
+      receipt = candidate;
       const began = now();
       const saved = await serviceClient
         .from('novelight_ai_usage_requests')
