@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { URL } from 'node:url';
+import { ownerReviewText } from '../scripts/owner-trial-hub.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { catalog, ownerRequest } from '../scripts/owner-trial-hub.mjs';
@@ -80,6 +81,23 @@ test('time, feature, operation, work and candidate are fixed independently of UI
     assert.throws(() => run({ ...grant, ...delta }));
   assert.throws(() => run(grant, now + 600000));
   assert.throws(() => run(grant, now - 1));
+});
+test('desktop renders the same approved candidate fields and notices as NOVELIGHT', () => {
+  const feature = 'title-synopsis-ab';
+  const envelope = {
+    featureKey: feature,
+    result: {
+      kind: 'metadata_drafts',
+      items: [
+        { title: '架空作品', description: 'あらすじ', prompt: 'never print' }
+      ]
+    }
+  };
+  const display = ownerReviewText(feature, envelope);
+  assert.match(display, /架空作品/);
+  assert.match(display, /実際のA\/Bテストは開始しません/);
+  assert.doesNotMatch(display, /never print/);
+  assert.throws(() => ownerReviewText('novel-bible', envelope));
 });
 test('default OFF denies before storage, login or provider access', async () => {
   let accessed = false;

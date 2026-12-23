@@ -231,12 +231,12 @@ async function run() {
   if (action === 'status') return { status: enabled ? 'ready' : 'closed' };
   requireCheck(!execute || enabled);
   requireCheck(email && password && !/@example\.invalid$/i.test(email));
-  const { data: signed, error } = await userClient.auth.signInWithPassword({
+  const { error } = await userClient.auth.signInWithPassword({
     email,
     password
   });
   requireCheck(!error);
-  const actor = signed?.user?.id;
+  let actor;
   let sid;
   const checkSession = async () => {
     const r = await service.rpc('novelight_ai_session_exists', {
@@ -297,16 +297,20 @@ async function run() {
     return hub ? { user, sessionId: sid } : true;
   }
   try {
-    requireCheck(
-      ownerMatches(signed.user) && (!scope || scope.actorId === actor)
-    );
+    // Pin the principal to a fresh Auth server lookup, independently of the
+    // credentials exchange. Failure still goes through the logout boundary.
+    const identity = await userClient.auth.getUser();
+    requireCheck(!identity.error && ownerMatches(identity.data?.user));
+    actor = identity.data.user.id;
+    requireCheck(!scope || scope.actorId === actor);
     if (hub) {
       const { prepareHub, readBudget } = await import('./owner-trial-hub.mjs');
       const until = Date.now() + 120000;
       const active = () => Date.now() < until && existsSync(marker);
       if (textHost) {
         const { executeOwnerText } = await import('./owner-trial-text.mjs');
-        const { ownerRequest } = await import('./owner-trial-hub.mjs');
+        const { ownerRequest, ownerReviewText } =
+          await import('./owner-trial-hub.mjs');
         ownerRequest(feature);
         await authorize(nonce);
         // A new session must be approved separately. No automatic grant,
@@ -328,7 +332,11 @@ async function run() {
           signal: globalThis.AbortSignal.timeout(75000)
         });
         requireCheck(reviewed?.result?.kind && active());
-        return { status: 'complete', feature, review: reviewed.result };
+        return {
+          status: 'complete',
+          feature,
+          display: ownerReviewText(feature, reviewed)
+        };
       }
       if (action === 'fixtures') {
         const first = await authorize(nonce);

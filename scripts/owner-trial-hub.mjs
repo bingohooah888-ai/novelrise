@@ -413,6 +413,40 @@ export function ownerRequest(featureKey) {
   return { featureKey, selection: projected };
 }
 
+// Use exactly the browser renderer's allowlist, notices and grouping. This
+// local text target has no HTML parser, URL loader, navigation or storage.
+export function ownerReviewText(feature, envelope) {
+  ownerRequest(feature);
+  if (
+    envelope?.featureKey !== feature ||
+    envelope?.result?.kind !== AI_TEXT_CONTRACTS[feature].kind
+  )
+    stop();
+  const doc = {
+    createElement(tag) {
+      if (!['h3', 'h4', 'p', 'section'].includes(tag)) stop();
+      return {
+        ownerDocument: doc,
+        childNodes: [],
+        textContent: '',
+        appendChild(child) {
+          this.childNodes.push(child);
+        },
+        replaceChildren() {
+          this.childNodes.length = 0;
+        }
+      };
+    }
+  };
+  const root = doc.createElement('section');
+  if (!globalThis.NovelightAiReviewResult.render(root, envelope)) stop();
+  const lines = (node) =>
+    node.childNodes.length
+      ? node.childNodes.map(lines).join(node === root ? '\r\n\r\n' : '\r\n')
+      : node.textContent;
+  return lines(root);
+}
+
 export async function prepareHub(options) {
   const { active, ledger, nonce } = options;
   const { owner, fixture, check, state, plan, denied } =

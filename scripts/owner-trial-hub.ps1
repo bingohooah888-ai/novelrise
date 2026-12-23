@@ -142,12 +142,12 @@ $startButton.Add_Click({
     $window.Refresh()
     try{
       $result=Invoke-NovelightTrial 'owner-text' $login.Text.Trim() $secret.Text
-      if($result.status -ne 'complete' -or $result.feature -cne $chosen.key -or !$result.review.kind){throw 'Stopped'}
+      if($result.status -ne 'complete' -or $result.feature -cne $chosen.key -or !$result.display){throw 'Stopped'}
       $message.Text='終了・サインアウト済み。残高は実行前の記録です。'
       $list.Visible=$false
       $review=New-HubField TextBox '' 25 156 951 286
       $review.Multiline=$true;$review.ReadOnly=$true;$review.ScrollBars='Vertical';$review.Height=286
-      $review.Text=($result.review|ConvertTo-Json -Depth 14)
+      $review.Text=$result.display
     }catch{$message.Text='停止しました。送信・精算・サインアウトの状態が不明です。再送せず会計を確認してください。'}
     finally{$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY=$null;$login.Clear();$secret.Clear();$secret.ClearUndo();$script:busy=$false;$stopButton.Enabled=$false}
     return
