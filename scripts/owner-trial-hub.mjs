@@ -80,6 +80,18 @@ export const budget = Object.freeze({
   baselineCount: 72,
   baselineMicros: 292350471
 });
+export function fixtureRole(key) {
+  if (!Object.hasOwn(rules, key)) return null;
+  const group = rules[key][1];
+  return eligible.has(group) || group === 'used' || group === 'image'
+    ? null
+    : AI_FEATURES[key].audience;
+}
+function authorsDone(used) {
+  return Object.keys(rules).every(
+    (k) => !eligible.has(rules[k][1]) || used.has(k)
+  );
+}
 export function catalog() {
   if (
     Object.keys(AI_FEATURES).length !== 33 ||
@@ -106,6 +118,7 @@ export function catalog() {
       label,
       role: { reader: '読者', author: '作者', admin: '管理者' }[audience],
       input,
+      fixture: Boolean(fixtureRole(key)),
       reason: need
         ? '読み取り専用の管理認可と' + need + 'が必要'
         : reasons[group],
@@ -188,7 +201,8 @@ export function reconcile(actor, prior, rows) {
         stop();
     } else {
       if (
-        !eligible.has(rules[key][1]) ||
+        (!eligible.has(rules[key][1]) &&
+          !(fixtureRole(key) && authorsDone(used))) ||
         budget.remaining - delta < budget.hold ||
         totalMicros + TEXT_BATCH_BUDGET.reservationMicros >
           carry.runtimeCapMicros
@@ -238,7 +252,7 @@ export async function readBudget(service, actor, expectedScope = null) {
       .limit(34),
     table()
       .select('status,charged_micros,ceiling_micros', { count: 'exact' })
-      .limit(budget.baselineCount + 10),
+      .limit(budget.baselineCount + 31),
     service.rpc('novelight_ai_trial_scope'),
     service
       .from('novelight_ai_runtime_settings')
@@ -303,7 +317,12 @@ export function nextWindow(state) {
     simultaneous: slots > 0 ? 1 : 0,
     alternatives: Object.freeze(
       catalog()
-        .filter((row) => slots > 0 && row.input && !state.used.has(row.key))
+        .filter(
+          (row) =>
+            slots > 0 &&
+            (authorsDone(state.used) ? row.fixture : row.input) &&
+            !state.used.has(row.key)
+        )
         .map((row) => row.key)
     ),
     enabled: false
@@ -416,7 +435,7 @@ export function ownerRequest(featureKey) {
 // Use exactly the browser renderer's allowlist, notices and grouping. This
 // local text target has no HTML parser, URL loader, navigation or storage.
 export function ownerReviewText(feature, envelope) {
-  ownerRequest(feature);
+  if (!fixtureRole(feature)) ownerRequest(feature);
   if (
     envelope?.featureKey !== feature ||
     envelope?.result?.kind !== AI_TEXT_CONTRACTS[feature].kind
@@ -510,8 +529,9 @@ if (
     JSON.stringify({
       status: 'initial',
       rows: catalog(),
-      prior: budget.prior,
-      remaining: budget.remaining,
+      // Display-only snapshot after 11 settlements. Login reloads the ledger.
+      prior: 642662224,
+      remaining: 853320676,
       enabled: false
     })
   );

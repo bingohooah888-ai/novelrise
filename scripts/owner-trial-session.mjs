@@ -1,10 +1,14 @@
 // Private child process. One authenticated owner, one short-lived scope.
 // The desktop receives only choices, amounts and allowlisted review text.
+import { verifyFixtureAnchor } from './owner-trial-fixtures.mjs';
+import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
+import { LOCAL_DRAFT } from '../api/_lib/ai/prepublish-trial-provider.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   nextWindow,
-  ownerRequest,
+  openOwnerInputs,
+  fixtureRole,
   ownerReviewText,
   readBudget
 } from './owner-trial-hub.mjs';
@@ -51,7 +55,7 @@ export function startGate(prepared, identity, sha, now) {
 
 export function sessionPlan(state, grants, identity, sha, now) {
   const allowed = nextWindow(state).alternatives;
-  guard(grants.length > 0 && grants.length <= 10);
+  guard(grants.length > 0 && grants.length <= allowed.length);
   const first = grants[0];
   const ids = new Set(),
     features = new Set();
@@ -104,6 +108,25 @@ export function clickGate(plan) {
   };
 }
 
+// Only a rights/input preview. Never return the prompt or a reusable capability.
+export async function checkCoverRights(ownerReader, token, confirmed) {
+  guard(confirmed === true);
+  const art = createOfflineArtReview({
+    ownerReader,
+    reviewImage() {
+      guard(false);
+    }
+  });
+  await art.prepare(
+    {
+      novelId: String(LOCAL_DRAFT.workId),
+      purpose: 'cover',
+      brief: '青い花と灯台。架空の風景。',
+      rightsConfirmed: true
+    },
+    token
+  );
+}
 export async function runOwnerSession({ service, scoped, lines, send, host }) {
   const sha = sessionSha(),
     { actor, authorize, nonce, active } = host;
@@ -143,11 +166,32 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
   const initial = await readBudget(service, actor);
   const keys = nextWindow(initial).alternatives;
   guard(keys.length > 0);
+  const fixtureContents = keys.some(fixtureRole)
+    ? Object.freeze(await verifyFixtureAnchor(service))
+    : undefined;
   await fresh();
   send({ status: 'authenticated', remaining: initial.remaining, sha });
   let key;
   try {
-    const msg = await receive();
+    let msg = await receive();
+    if (msg.action === 'cover-rights') {
+      await fresh();
+      const ctx = await openOwnerInputs({
+        ...host,
+        ledger: () => readBudget(service, actor)
+      });
+      guard(ctx.first.sessionId === first.sessionId);
+      await checkCoverRights(ctx.owner, nonce, msg.confirmed);
+      await fresh();
+      guard(Date.now() < deadline);
+      send({
+        status: 'authenticated',
+        remaining: initial.remaining,
+        sha,
+        coverChecked: true
+      });
+      msg = await receive();
+    }
     if (msg.action === 'stop') return;
     guard(
       msg.action === 'key' &&
@@ -226,7 +270,7 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
       const click = await receive();
       if (click.action === 'stop') return;
       const feature = gate.consume(click, Date.now());
-      ownerRequest(feature);
+      guard(available.includes(feature));
       await fresh();
       const client = sessions.get(feature);
       const expected = {
@@ -238,6 +282,7 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
       const reviewed = await executeOwnerText({
         ...host,
         service: client,
+        fixtureContents,
         feature,
         confirmedOperation: expected.operation_id,
         sessionKey: key,

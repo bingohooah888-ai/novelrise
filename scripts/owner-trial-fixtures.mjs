@@ -4,7 +4,7 @@ import { createTextReaders } from '../api/_lib/ai/text-execution.js';
 import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-review.js';
 import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
 import { STAGING } from '../api/_lib/ai/prepublish-trial.js';
-import { catalog } from './owner-trial-hub.mjs';
+import { catalog, fixtureRole } from './owner-trial-hub.mjs';
 
 const deny = () => {
   throw Error('FIXTURE_UNAVAILABLE');
@@ -322,6 +322,48 @@ function snapshotClient(key, actor, token, contents, guard) {
     }
   };
 }
+export function fixtureRequest(featureKey) {
+  if (!fixtureRole(featureKey) || !Object.hasOwn(selections, featureKey))
+    deny();
+  return { featureKey, selection: structuredClone(selections[featureKey]) };
+}
+
+// No session token or service client can enter the emulated reader.
+export function fixtureSource(key, contents, check) {
+  fixtureRequest(key);
+  if (
+    contents?.length !== 2 ||
+    contents[0] !== '凛は門に立つ。' ||
+    contents[1] !== body
+  )
+    deny();
+  const actor = randomUUID(),
+    token = randomUUID(),
+    binding = randomUUID();
+  const admin = Object.hasOwn(adminTables, key);
+  if (admin !== (fixtureRole(key) === 'admin')) deny();
+  const source = snapshotClient(key, actor, token, contents, check);
+  const readers = createTextReaders({
+    author: source,
+    admin: admin ? source : null,
+    env: admin ? { NOVELIGHT_ADMIN_USER_IDS: actor } : {},
+    sourceNovelIds: [draftId],
+    checkSession: async ({ actorId, bearerToken }) => {
+      check();
+      if (actorId !== actor || bearerToken !== token) deny();
+      return { active: true, binding };
+    }
+  });
+  const auth = admin
+    ? {
+        req: { headers: { authorization: 'Bearer ' + token } },
+        res: { setHeader() {}, status: deny }
+      }
+    : { token };
+
+  return { auth, readers };
+}
+
 export async function prepareFixtures(
   service,
   active,
@@ -390,36 +432,14 @@ export async function prepareFixtures(
       if (!keys.includes(key)) continue;
       if ((await checkCurrent()) !== true) deny();
       guard();
-      const actor = randomUUID(),
-        token = randomUUID(),
-        binding = randomUUID();
       let open = true;
       const check = () => {
         guard();
         if (!open) deny();
       };
-      const admin = Object.hasOwn(adminTables, key);
-      if (admin !== (row.role === '管理者')) deny();
-      const source = snapshotClient(key, actor, token, contents, check);
-      const readers = createTextReaders({
-        author: source,
-        admin: admin ? source : null,
-        env: admin ? { NOVELIGHT_ADMIN_USER_IDS: actor } : {},
-        sourceNovelIds: [draftId],
-        checkSession: async ({ actorId, bearerToken }) => {
-          check();
-          if (actorId !== actor || bearerToken !== token) deny();
-          return { active: true, binding };
-        }
-      });
-      const auth = admin
-        ? {
-            req: { headers: { authorization: 'Bearer ' + token } },
-            res: { setHeader() {}, status: deny }
-          }
-        : { token };
+      const { readers, auth } = fixtureSource(key, contents, check);
       const session = createOfflineConnectedReview(readers).openSession(
-        { featureKey: key, selection: selections[key] },
+        fixtureRequest(key),
         auth,
         () => {
           check();

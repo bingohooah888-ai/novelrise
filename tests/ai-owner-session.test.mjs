@@ -1,3 +1,9 @@
+import {
+  fixtureSource,
+  fixtureRequest
+} from '../scripts/owner-trial-fixtures.mjs';
+import { fixtureRole } from '../scripts/owner-trial-hub.mjs';
+import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-review.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,6 +12,7 @@ import { URL } from 'node:url';
 import { budget, catalog, nextWindow } from '../scripts/owner-trial-hub.mjs';
 import {
   sessionPlan,
+  checkCoverRights,
   clickGate,
   startGate
 } from '../scripts/owner-trial-session.mjs';
@@ -83,7 +90,7 @@ test('owner start is one explicit action after preparation, never a run or an ex
   );
   assert.throws(() => sessionPlan(state, [prepared], identity, sha, now));
 });
-test('only eligible author inputs in the service selector and local session', () => {
+test('fixture selector only after the eleven settlements, with role and session pinned', async () => {
   const sql = readFileSync(
     new URL(
       '../reports/sql/novelight_ai_owner_session_PROPOSAL.sql',
@@ -91,8 +98,121 @@ test('only eligible author inputs in the service selector and local session', ()
     ),
     'utf8'
   );
-  const selected = sql.match(/k not in \(([^)]+)\)/)[1].match(/[a-z-]+/g);
-  assert.deepEqual(selected.sort(), keys.slice().sort());
+  const roles = JSON.parse(sql.match(/roles jsonb:='([^']+)'/)[1]);
+  const done = {
+    ...state,
+    used: new Set([...state.used, ...keys]),
+    prior: 642662224,
+    remaining: 853320676,
+    totalMicros: 294981681
+  };
+  const selected = nextWindow(done).alternatives;
+  assert.equal(selected.length, 21);
+  assert.deepEqual(Object.keys(roles).sort(), [...selected].sort());
+  const batchGrants = selected.map((k) => ({
+    ...grant(k),
+    synthetic_only: true,
+    fixture_role: roles[k],
+    prior_nano_usd: done.prior,
+    remaining_nano_usd: done.remaining
+  }));
+  const make = (g) => sessionPlan(done, g, identity, sha, now);
+  assert.deepEqual(make(batchGrants).features, selected);
+  for (const delta of [
+    { synthetic_only: false },
+    { fixture_role: 'admin' },
+    { actor_id: randomUUID() },
+    { session_id: randomUUID() },
+    { feature_key: 'art-generation' },
+    { feature_key: keys[0] }
+  ]) {
+    assert.throws(() => make([{ ...batchGrants[0], ...delta }]));
+  }
+  for (const g of batchGrants) {
+    const k = g.feature_key;
+    assert.equal(fixtureRole(k), roles[k]);
+    const { auth, readers } = fixtureSource(
+      k,
+      ['凛は門に立つ。', '黒い王。'],
+      () => {}
+    );
+    const request = fixtureRequest(k);
+    const { requestHash } = await createOfflineConnectedReview(readers).prepare(
+      request,
+      auth
+    );
+    let reservation;
+    const flow = createOfflineConnectedReview(readers, {
+      enabled: true,
+      externalProcessingApproved: true,
+      expectedSourceHash: requestHash,
+      resolveScope(r, a) {
+        assert.deepEqual(r, request);
+        assert.deepEqual(a, auth);
+        return {
+          principal: identity.user,
+          workId: g.work_id,
+          revision: requestHash
+        };
+      },
+      budget: {
+        claim: assert.fail,
+        settle: assert.fail,
+        reserve(args) {
+          reservation = args;
+          throw Error('stop before dispatch');
+        }
+      },
+      providers: { openai: { generate: assert.fail } },
+      audit: { record() {} },
+      routes: {
+        [k]: [
+          {
+            provider: 'openai',
+            model: g.model,
+            inputMicrosPerMillion: 254100000,
+            outputMicrosPerMillion: 457380000,
+            maxInputTokens: 922000,
+            maxOutputTokens: 4096,
+            timeoutMs: 20000,
+            priceValidUntil: g.expires_at
+          }
+        ]
+      }
+    });
+    await assert.rejects(
+      flow.execute(request, auth, {
+        operationId: g.operation_id,
+        isCurrent: () => true
+      })
+    );
+    assert.equal(reservation?.featureKey, k, k);
+    assert.equal(reservation.actorId, g.actor_id);
+    assert.equal(reservation.requestHash, g.request_hash);
+    assert.equal(reservation.workId, g.work_id);
+    done.used.add(k);
+    assert.throws(() => make([g]));
+  }
+  assert.deepEqual(nextWindow(done).alternatives, []);
+  assert.throws(() => fixtureRequest('art-generation'));
+  assert.throws(() =>
+    fixtureSource(selected[0], ['other', '黒い王。'], () => {})
+  );
+});
+test('cover preview requires explicit confirmation and cannot issue an execution capability', async () => {
+  let n = 0;
+  const owner = {
+    prepare() {
+      n++;
+      return { requestHash: 'a'.repeat(64) };
+    }
+  };
+  await assert.rejects(checkCoverRights(owner, 'local', false));
+  assert.equal(n, 0);
+  assert.equal(await checkCoverRights(owner, 'local', true), undefined);
+  assert.equal(n, 1);
+});
+test('old author phase cannot select new fixture inputs', () => {
   assert.equal(plan().features.length, 10);
   for (const key of [
     'art-generation',

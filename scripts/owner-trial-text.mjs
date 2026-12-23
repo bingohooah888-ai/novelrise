@@ -1,10 +1,12 @@
 // Local host only. There is no HTTP handler and the input-only launcher has no
 // path to arm this host. A separate, current, service-owned scope is mandatory.
+import { fixtureRequest, fixtureSource } from './owner-trial-fixtures.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  fixtureRole,
   ownerRequest,
   openOwnerInputs,
   readBudget
@@ -111,6 +113,16 @@ export function checkWindow(grant, feature, sha, now) {
       checked <= now &&
       now - checked <= 600000
   );
+  const role = fixtureRole(feature);
+  if (role) {
+    requireTrue(
+      !!grant.batch_id &&
+        grant.fixture_role === role &&
+        grant.synthetic_only === true
+    );
+    return fixtureRequest(feature);
+  }
+  requireTrue(!grant.synthetic_only && !grant.fixture_role);
   return ownerRequest(feature);
 }
 
@@ -119,6 +131,7 @@ export async function executeOwnerText({
   feature,
   confirmedOperation,
   sessionKey,
+  fixtureContents,
   signal,
   ...host
 }) {
@@ -164,8 +177,9 @@ export async function executeOwnerText({
       grant.prior_nano_usd === ctx.state.prior &&
       grant.remaining_nano_usd === ctx.state.remaining
   );
-  const auth = { token: host.nonce };
-  const readers = { owner: ctx.owner };
+  const { auth, readers } = fixtureRole(feature)
+    ? fixtureSource(feature, fixtureContents, () => requireTrue(active()))
+    : { auth: { token: host.nonce }, readers: { owner: ctx.owner } };
   const prepared = await createOfflineConnectedReview(readers).prepare(
     request,
     auth
@@ -278,7 +292,7 @@ export async function executeOwnerText({
     externalProcessingApproved: true,
     expectedSourceHash: prepared.requestHash,
     async resolveScope(r, a) {
-      requireTrue(isDeepStrictEqual(r, request) && a.token === host.nonce);
+      requireTrue(isDeepStrictEqual(r, request) && isDeepStrictEqual(a, auth));
       await check();
       return {
         principal: { id: actor },
