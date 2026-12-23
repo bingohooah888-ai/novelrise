@@ -1,5 +1,5 @@
 # -Hub is input-only. -OwnerText is an independent one-shot process.
-if((!$Hub -and !$OwnerText) -or ($Hub -and $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY) -or $env:NOVELIGHT_LOCAL_PREPUBLISH){throw 'Unavailable'}
+if((!$Hub -and !$OwnerText -and !$OwnerSession) -or ($Hub -and $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY) -or $env:NOVELIGHT_LOCAL_PREPUBLISH){throw 'Unavailable'}
 $catalogPath=Join-Path $PSScriptRoot 'owner-trial-hub.mjs'
 $transientKey=$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY
 try{
@@ -16,6 +16,82 @@ function Stop-InputBatch {
   $message.Text='停止中です。サインアウトまで画面を閉じないでください。'
   $stopButton.Enabled=$false
 }
+function Write-OwnerCommand($command) {
+  if(!$script:child -or $script:cancelled){throw 'Closed'}
+  $script:child.StandardInput.WriteLine(($command|ConvertTo-Json -Compress))
+  $script:child.StandardInput.Flush()
+}
+function Read-OwnerSession($child){
+  $script:child=$child
+  $script:stage='waiting'
+  $login.Clear();$secret.Clear();$secret.ClearUndo()
+  try{
+    while($true){
+      $task=$child.StandardOutput.ReadLineAsync()
+      while(!$task.IsCompleted){[Windows.Forms.Application]::DoEvents();[Threading.Thread]::Sleep(65)}
+      $line=$task.GetAwaiter().GetResult()
+      if(!$line){throw 'Closed'}
+      $eventData=$line|ConvertFrom-Json
+      if($eventData.status -eq 'signed-out'){
+        $child.StandardInput.Close()
+        if(!$child.WaitForExit(5000) -or $child.ExitCode){throw 'Closed'}
+        return $eventData
+      }
+      if($script:cancelled){continue}
+      if($eventData.status -eq 'authenticated'){
+        $script:stage='key'
+        $mode.Text='本人認証済み  /  実行許可待ち'
+        $summary.Text="候補 $($eventData.sha.Substring(0,12))   /   キーはこのセッションだけで使用"
+        $balance.Text=('   認証時の残予算 ${0:F9}   /   実行待ち' -f ($eventData.remaining/1e9))
+        $login.Visible=$loginLabel.Visible=$false
+        $passwordLabel.Text='一時キー（非表示）'
+        $secret.Enabled=$true
+        $startButton.Text='キーと許可を確認'
+        $startButton.Enabled=$true
+        $message.Text='本人認証済み。別途許可されたキーだけを入力してください。この操作では実行しません。'
+        $secret.Focus()|Out-Null
+      }elseif($eventData.status -eq 'ready'){
+        $script:choice=$eventData
+        $script:stage='ready';$mode.Text='本人限定・有料試用 / 個別確認必須'
+        $secret.Visible=$passwordLabel.Visible=$false
+        $list.Items.Clear()
+        foreach($r in $catalog.rows){
+          if(!$r.input -or $r.key -notin $eventData.features){continue}
+          $item=[Windows.Forms.ListViewItem]::new($r.role)
+          $item.Tag=$r
+          foreach($v in @($r.label,'未使用・1回',$r.screen)){[void]$item.SubItems.Add($v)}
+          [void]$list.Items.Add($item)
+        }
+        $list.Enabled=$true
+        $summary.Text="選択可能 $($list.Items.Count) 件   /   1件ずつ   /   期限 $([DateTimeOffset]::FromUnixTimeMilliseconds($eventData.expires).LocalDateTime.ToString('HH:mm:ss'))"
+        $balance.Text=('   残予算 ${0:F9}    /    1件の予約上限 250円    /    旧予約保全' -f ($eventData.remaining/1e9))
+        $startButton.Text='選択した1件を実行';$startButton.Enabled=$true
+        $message.Text='一覧から対象を選んでください。確認後に有料の実AIを1回だけ実行します。'
+      }elseif($eventData.status -eq 'result'){
+        $review.Text=$eventData.display
+        $balance.Text=('   精算後の残予算 ${0:F9}    /    旧予約保全' -f ($eventData.remaining/1e9))
+      }else{throw 'Stopped'}
+    }
+  }finally{$script:child=$null;$script:choice=$null;$script:stage='closed'}
+}
+function Invoke-OwnerChoice {
+  if($script:cancelled){return}
+  if($script:stage -eq 'key'){
+    if(!$secret.Text){return}
+    $cmd=@{action='key';value=$secret.Text}
+    $secret.Clear();$secret.ClearUndo();$secret.Enabled=$false
+  }elseif($script:stage -eq 'ready'){
+    if($list.SelectedItems.Count -ne 1){return}
+    $row=$list.SelectedItems[0].Tag
+    if(!$row.input -or $row.key -notin $script:choice.features){return}
+    if([Windows.Forms.MessageBox]::Show($window,"$($row.label) を実AIで1回実行しますか？ 予約上限250円。送信後の停止でも課金される場合があります。",'本人限定の有料試用','YesNo','Warning','Button2') -ne 'Yes'){return}
+    $cmd=@{action='run';feature=$row.key;challenge=$script:choice.challenge}
+    $review.Clear()
+  }else{return}
+  $script:stage='waiting';$startButton.Enabled=$list.Enabled=$false
+  $message.Text='処理中です。再送せずにお待ちください。'
+  try{Write-OwnerCommand $cmd}catch{Stop-InputBatch}finally{$cmd.Clear()}
+}
 function Invoke-InputBatch($payload){
   # Empty, random cancellation marker. Credentials go only to the child stdin.
   $script:marker=[IO.Path]::GetTempFileName()
@@ -26,13 +102,14 @@ function Invoke-InputBatch($payload){
   $info.StandardInputEncoding=$info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
   $info.CreateNoWindow=$true
   $info.ArgumentList.Add($runner)
-  if($OwnerText){$info.ArgumentList.Add('--owner-text')}else{$info.ArgumentList.Add('--owner-input')}
+  if($OwnerSession){$info.ArgumentList.Add('--owner-session')}elseif($OwnerText){$info.ArgumentList.Add('--owner-text')}else{$info.ArgumentList.Add('--owner-input')}
   $process=$null
   try{
     $process=[Diagnostics.Process]::Start($info)
-    $out=$process.StandardOutput.ReadToEndAsync()
+    if(!$OwnerSession){$out=$process.StandardOutput.ReadToEndAsync()}
     $err=$process.StandardError.ReadToEndAsync()
     $process.StandardInput.WriteLine(($payload|ConvertTo-Json -Compress))
+    if($OwnerSession){$payload.Clear();return Read-OwnerSession $process}
     $process.StandardInput.Close()
     $payload.Clear()
     while(!$process.WaitForExit(100)){[Windows.Forms.Application]::DoEvents()}
@@ -133,6 +210,23 @@ $list.Add_SelectedIndexChanged({
 $window.Add_FormClosing({param($sender,$eventArgs) if($script:busy){$eventArgs.Cancel=$true;Stop-InputBatch}})
 $stopButton.Add_Click({Stop-InputBatch})
 $startButton.Add_Click({
+  if($OwnerSession){
+    if($script:busy){Invoke-OwnerChoice;return}
+    if(!$login.Text.Trim() -or !$secret.Text -or $script:stage -eq 'closed'){return}
+    $script:busy=$true;$startButton.Enabled=$login.Enabled=$secret.Enabled=$false
+    $stopButton.Enabled=$true;$message.Text='本人認証と会計を照合中です。';$window.Refresh()
+    try{
+      $done=Invoke-NovelightTrial 'owner-session' $login.Text.Trim() $secret.Text
+      if($done.status -ne 'signed-out'){throw 'Stop'}
+      $message.Text='サインアウト済み。キーの失効とサーバー側の停止を確認してください。'
+    }catch{$message.Text='安全停止しました。再送せず、セッション・キー・会計を確認してください。'}
+    finally{
+      $login.Clear();$secret.Clear();$secret.ClearUndo();$script:busy=$false
+      $script:stage='closed';$startButton.Enabled=$stopButton.Enabled=$list.Enabled=$secret.Enabled=$false
+      $mode.Text='セッション終了・実行停止';$summary.Text='追加実行はできません';$list.Items.Clear()
+    }
+    return
+  }
   if($script:busy -or !$login.Text.Trim() -or !$secret.Text){$message.Text='Staging 専用のメールアドレスとパスワードを入力してください。';return}
   if($OwnerText){
     if($script:attempted -or [Windows.Forms.MessageBox]::Show($window,"$($chosen.label) を実AIで1回だけ実行します。予約上限250円。送信後の停止でも課金される場合があります。",'本人限定の実行確認','YesNo','Warning','Button2') -ne 'Yes'){return}
@@ -179,6 +273,19 @@ $startButton.Add_Click({
   }
 })
 Show-HubRows
+if($OwnerSession){
+  $script:stage='login'
+  $window.Text='NOVELIGHT | 本人限定・統合試用'
+  $mode.Text='実AI有料試用  /  本人認証待ち';$mode.ForeColor=[Drawing.Color]::Firebrick
+  $filter.Enabled=$false;$summary.Text='1セッション最大10分・各機能1回まで'
+  $list.Height=159;$list.Enabled=$false
+  $review=New-HubField TextBox '' 25 323 950 122
+  $review.Multiline=$true;$review.ReadOnly=$true;$review.ScrollBars='Vertical';$review.Height=122
+  $startButton.Text='本人認証のみ';$startButton.Enabled=$true
+  $stopButton.Text='終了'
+  $message.Text='Stagingの本人アカウントで認証します。認証だけで生成や予約は行いません。'
+  $footer.Text='同じ本人セッションで1件ずつ選択します。自動実行・再送なし。終了時にサインアウトします。'
+}
 if($OwnerText){
   $chosen=@($catalog.rows|Where-Object {$_.key -ceq $env:NOVELIGHT_OWNER_FEATURE -and $_.input})
   if($chosen.Count -ne 1){throw 'Outside scope'}

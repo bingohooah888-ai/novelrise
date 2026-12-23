@@ -39,10 +39,15 @@ const pricing = {
   maxOutputTokens: 4096,
   maxInputTokens: TRIAL_MAX_INPUT_TOKENS
 };
-function localSha() {
+export function sessionSha() {
+  return localSha(true);
+}
+function localSha(session = false) {
   const env = process.env;
   requireTrue(
-    env.NOVELIGHT_LOCAL_OWNER_TEXT === 'approved-once' &&
+    env.NOVELIGHT_LOCAL_OWNER_TEXT ===
+      (session ? 'approved-session' : 'approved-once') &&
+      (!session || !env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY) &&
       !env.VERCEL &&
       !env.VERCEL_ENV &&
       !env.SUPABASE_URL &&
@@ -113,12 +118,14 @@ export async function executeOwnerText({
   service,
   feature,
   confirmedOperation,
+  sessionKey,
   signal,
   ...host
 }) {
-  const sha = localSha(),
+  const session = sessionKey !== undefined;
+  const sha = localSha(session),
     actor = host.actor,
-    key = process.env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY;
+    key = session ? sessionKey : process.env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY;
   requireTrue(
     service.supabaseUrl === STAGING &&
       host.client.supabaseUrl === STAGING &&
@@ -135,6 +142,7 @@ export async function executeOwnerText({
     return r.data;
   };
   const grant = await load();
+  requireTrue(session ? !!grant.batch_id : !grant.batch_id);
   const request = checkWindow(grant, feature, sha, Date.now());
   const operationId = grant.operation_id;
   requireTrue(
@@ -224,7 +232,7 @@ export async function executeOwnerText({
       );
       await check();
       requireTrue(
-        localSha() === sha &&
+        localSha(session) === sha &&
           (await claim(scope)) &&
           active() &&
           !args.signal?.aborted

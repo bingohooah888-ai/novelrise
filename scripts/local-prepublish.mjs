@@ -1,5 +1,6 @@
 // Private Windows launcher only. No HTTP listener, cookie or JWT handoff.
 import { createClient } from '@supabase/supabase-js';
+import { createInterface } from 'node:readline';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -76,7 +77,7 @@ const options = {
     }
   }
 };
-async function run() {
+async function run(lines) {
   const env = process.env;
   requireCheck(
     !env.VERCEL &&
@@ -89,7 +90,9 @@ async function run() {
   );
   if (process.argv[2] === '--text') return { text: TRIAL_TEXT };
   const textHost = process.argv[2] === '--owner-text';
-  const hub = process.argv[2] === '--owner-input' || textHost;
+  const hub = process.argv[2] === '--owner-input' || textHost || !!lines;
+  if (lines)
+    requireCheck(env.NOVELIGHT_LOCAL_OWNER_TEXT === 'approved-session');
   if (textHost)
     requireCheck(
       env.NOVELIGHT_LOCAL_OWNER_TEXT === 'approved-once' &&
@@ -119,7 +122,12 @@ async function run() {
     marker,
     feature,
     confirmedOperation
-  } = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
+  } = JSON.parse(
+    (lines ? (await lines.next()).value : readFileSync(0, 'utf8')).replace(
+      /^\uFEFF/,
+      ''
+    )
+  );
   requireCheck(
     /^sb_secret_[\w-]+$/.test(srv) && /^sb_publishable_[\w-]+$/.test(pub)
   );
@@ -130,7 +138,9 @@ async function run() {
             feature === env.NOVELIGHT_OWNER_FEATURE &&
             confirmedOperation === env.NOVELIGHT_OWNER_OPERATION &&
             typeof confirmedOperation === 'string'
-          : ['hub', 'fixtures'].includes(action)) &&
+          : lines
+            ? action === 'owner-session'
+            : ['hub', 'fixtures'].includes(action)) &&
           typeof marker === 'string' &&
           existsSync(marker)
       : !['hub', 'fixtures'].includes(action)
@@ -304,6 +314,31 @@ async function run() {
     actor = identity.data.user.id;
     requireCheck(!scope || scope.actorId === actor);
     if (hub) {
+      if (lines) {
+        const { runOwnerSession } = await import('./owner-trial-session.mjs');
+        await runOwnerSession({
+          service,
+          lines,
+          send: (msg) => console.log(JSON.stringify(msg)),
+          scoped: (featureKey) =>
+            createClient(STAGING, srv, {
+              ...options,
+              global: {
+                ...options.global,
+                headers: { 'x-novelight-owner-feature': featureKey }
+              }
+            }),
+          host: {
+            actor,
+            client: userClient,
+            nonce,
+            authorize,
+            sessionActive: checkSession,
+            active: () => existsSync(marker)
+          }
+        });
+        return { status: 'signed-out' };
+      }
       const { prepareHub, readBudget } = await import('./owner-trial-hub.mjs');
       const until = Date.now() + 120000;
       const active = () => Date.now() < until && existsSync(marker);
@@ -434,9 +469,22 @@ async function run() {
     requireCheck(!logout.error && (!sid || (await checkSession()) === false));
   }
 }
+const input =
+  process.argv[2] === '--owner-session'
+    ? createInterface({
+        input: process.stdin,
+        terminal: false,
+        crlfDelay: Infinity
+      })
+    : null;
 try {
-  console.log(JSON.stringify(await run()));
+  console.log(JSON.stringify(await run(input?.[Symbol.asyncIterator]())));
 } catch {
   console.log('{"status":"denied"}');
   process.exitCode = 1;
+} finally {
+  if (input) {
+    input.close();
+    process.stdin.destroy();
+  }
 }

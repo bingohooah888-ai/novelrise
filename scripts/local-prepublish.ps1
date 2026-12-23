@@ -1,6 +1,7 @@
 #requires -Version 7.2
-param([switch]$CheckOnly,[switch]$Hub,[switch]$OwnerText)
+param([switch]$CheckOnly,[switch]$Hub,[switch]$OwnerText,[switch]$OwnerSession)
 $ErrorActionPreference='Stop'
+if($OwnerSession -and ($Hub -or $OwnerText -or $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY -or (!$CheckOnly -and $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-session'))){throw 'Owner session unavailable'}
 if($OwnerText -and ($Hub -or $CheckOnly -or $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-once' -or !$env:NOVELIGHT_OWNER_OPERATION -or !$env:NOVELIGHT_OWNER_FEATURE -or !$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY)){throw 'Owner trial unavailable'}
 # Detached Windows PowerShell hosts can otherwise decode Node output as OEM text.
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -21,6 +22,10 @@ function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password)
     $srv=($keys|Where-Object {$_.type -eq 'secret' -and $_.name -eq 'default'}).api_key
     $OutputEncoding=[Text.UTF8Encoding]::new($false)
     $payload=@{pub=$pub;srv=$srv;action=$action;email=$email;password=$password}
+    if($OwnerSession){
+      if($action -cne 'owner-session'){throw 'Unavailable'}
+      return Invoke-InputBatch $payload
+    }
     if($OwnerText){
       if($action -cne 'owner-text'){throw 'Unavailable'}
       $payload.feature=$env:NOVELIGHT_OWNER_FEATURE
@@ -38,7 +43,7 @@ function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password)
 }
 Add-Type -AssemblyName System.Windows.Forms
 [Windows.Forms.Application]::EnableVisualStyles()
-if($Hub -or $OwnerText){
+if($Hub -or $OwnerText -or $OwnerSession){
   . (Join-Path $PSScriptRoot 'owner-trial-hub.ps1')
   return
 }
