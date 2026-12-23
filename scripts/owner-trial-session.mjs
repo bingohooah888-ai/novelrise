@@ -19,6 +19,35 @@ const guard = (ok) => {
   if (!ok) throw Error('OWNER_SESSION_STOP');
 };
 const reserveTime = TRIAL_TIMING.totalMs + TRIAL_TIMING.cleanupMs;
+const trialMs = 600000;
+
+export function startGate(prepared, identity, sha, now) {
+  const until = Date.parse(prepared?.start_by);
+  guard(
+    prepared?.target === 'owner-session-prepared' &&
+      prepared.actor_id === identity.user.id &&
+      prepared.session_id === identity.sessionId &&
+      prepared.sha === sha &&
+      /^[a-f0-9-]{36}$/.test(prepared.batch_id || '') &&
+      until > now &&
+      until <= now + 60000
+  );
+  let challenge = randomUUID();
+  return {
+    view: { status: 'prepared', challenge, until },
+    consume(msg, at) {
+      const expected = challenge;
+      challenge = null;
+      guard(
+        expected &&
+          msg.action === 'start' &&
+          msg.challenge === expected &&
+          at < until
+      );
+      return 'start-' + prepared.batch_id;
+    }
+  };
+}
 
 export function sessionPlan(state, grants, identity, sha, now) {
   const allowed = nextWindow(state).alternatives;
@@ -89,8 +118,8 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
         current.sessionId === first.sessionId
     );
   };
-  const start = Date.now();
-  let deadline = start + 600000;
+  // Preparation has its own idle cutoff. It never grants execution.
+  let deadline = Date.now() + trialMs;
   const receive = async () => {
     if (!active() || Date.now() >= deadline) return { action: 'stop' };
     let timer;
@@ -132,6 +161,32 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
       guard(!r.error);
       return r.data;
     };
+    // Only poll for the operator's disabled preparation marker. Never retry
+    // a start, reservation or provider call. STOP and the login cutoff still win.
+    let prepared = await readScope(service);
+    while (prepared === null && active() && Date.now() < deadline) {
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 3000));
+      if (!active() || Date.now() >= deadline) return;
+      prepared = await readScope(service);
+    }
+    await fresh();
+    const start = startGate(prepared, first, sha, Date.now());
+    await readBudget(service, actor, prepared);
+    deadline = Math.min(deadline, start.view.until);
+    guard(Date.now() < deadline);
+    send({ ...start.view, until: deadline });
+    const choice = await receive();
+    if (choice.action === 'stop') return;
+    await fresh();
+    guard(Date.now() < deadline);
+    const started = await readScope(scoped(start.consume(choice, Date.now())));
+    guard(
+      started?.target === 'owner-session-started' &&
+        started.batch_id === prepared.batch_id &&
+        Date.parse(started.expires_at) - Date.parse(started.issued_at) ===
+          trialMs
+    );
+    deadline = Date.parse(started.expires_at);
     const sessions = new Map(keys.map((k) => [k, scoped(k)]));
     const grants = (
       await Promise.all(
@@ -146,7 +201,7 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
       )
     ).filter(Boolean);
     const plan = sessionPlan(initial, grants, first, sha, Date.now());
-    deadline = Math.min(plan.expires, start + 600000);
+    guard(plan.expires === deadline && grants[0].batch_id === started.batch_id);
     const marker = await readScope(service);
     guard(
       marker?.target === 'owner-session-locked' &&
@@ -164,6 +219,7 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
       const gate = clickGate({
         features,
         remaining: state.remaining,
+        lastStart: deadline - reserveTime,
         expires: deadline
       });
       send({ status: 'ready', ...gate.view() });

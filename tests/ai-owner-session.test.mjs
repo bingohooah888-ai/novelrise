@@ -4,7 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { budget, catalog, nextWindow } from '../scripts/owner-trial-hub.mjs';
-import { sessionPlan, clickGate } from '../scripts/owner-trial-session.mjs';
+import {
+  sessionPlan,
+  clickGate,
+  startGate
+} from '../scripts/owner-trial-session.mjs';
 import {
   operationHash,
   LOCAL_DRAFT
@@ -50,6 +54,35 @@ const keys = catalog()
   .map((x) => x.key);
 const grants = keys.map(grant);
 const plan = () => sessionPlan(state, grants, identity, sha, now);
+test('owner start is one explicit action after preparation, never a run or an extension', () => {
+  const prepared = {
+    target: 'owner-session-prepared',
+    actor_id: identity.user.id,
+    session_id: identity.sessionId,
+    batch_id: batch,
+    sha,
+    start_by: new Date(now + 55000).toISOString()
+  };
+  const make = () => startGate(prepared, identity, sha, now);
+  const gate = make();
+  const msg = { action: 'start', challenge: gate.view.challenge };
+  assert.equal(gate.consume(msg, now + 45000), 'start-' + batch);
+  assert.throws(() => gate.consume(msg, now + 46000));
+  for (const action of ['key', 'run', 'stop']) {
+    const g = make();
+    assert.throws(() => g.consume({ ...g.view, action }, now));
+  }
+  const late = make();
+  assert.throws(() =>
+    late.consume({ ...late.view, action: 'start' }, now + 55000)
+  );
+  assert.throws(() => make().consume(msg, now));
+  assert.throws(() => startGate(prepared, identity, 'a'.repeat(40), now));
+  assert.throws(() =>
+    startGate(prepared, { ...identity, sessionId: randomUUID() }, sha, now)
+  );
+  assert.throws(() => sessionPlan(state, [prepared], identity, sha, now));
+});
 test('only eligible author inputs in the service selector and local session', () => {
   const sql = readFileSync(
     new URL(

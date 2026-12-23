@@ -11,7 +11,7 @@ declare
  spec jsonb:=current_setting('novelight.approved_owner_text',true)::jsonb;
  ops jsonb:='{}'; k text; base jsonb;
 begin
- if (spec->>'approval'='owner-session-v1' and spec->>'sha' ~ '^[0-9a-f]{40}$'
+ if (spec->>'approval'='owner-session-v2' and spec->>'sha' ~ '^[0-9a-f]{40}$'
      and spec->>'project' ~ '^proj_[a-zA-Z0-9]+$'
      and spec->>'provider_verified'='true'
      and jsonb_array_length(spec->'features') between 1 and 10) is not true
@@ -33,8 +33,10 @@ begin
  then raise exception 'Scope or accounting changed';end if;
  select user_id into strict a from public.novels where id=7072 and status='draft'
  and encode(sha256(convert_to(user_id::text,'UTF8')),'hex')='d67f8174e98f0df7e13e2341d3a40e24bd782f65acff77ae25f73686f960dccd';
- select id into strict sid from auth.sessions where user_id=a and created_at>=issued-interval '10 minutes'
- and public.novelight_ai_session_exists(id,a);
+ select id into strict sid from auth.sessions where user_id=a and created_at>=issued-interval '10 minutes';
+ set local role service_role;
+ if public.novelight_ai_session_exists(sid,a) is not true then raise exception 'Inactive session';end if;
+ reset role;
  for k in select jsonb_array_elements_text(spec->'features') loop
    if k is null or k not in ('work-analysis','novel-bible','character-consistency','timeline-foreshadowing',
      'writing-assistant','promotion-assistant','virtual-beta-reader','thumbnail-coordinator',
@@ -45,21 +47,44 @@ begin
  end loop;
  base:=jsonb_build_object('actor_id',a,'session_id',sid,'work_id',7072,'episode_id',9324,
   'sha',spec->>'sha','provider_project_id',spec->>'project','provider_prerequisites_verified',true,
-  'batch_id',gen_random_uuid(),'issued_at',issued,'expires_at',checked+interval '10 minutes',
+  'batch_id',gen_random_uuid(),'start_by',checked+interval '60 seconds',
   'usage_checked_at',checked,'model','gpt-5.6-luna','cap_micros',250000000);
+ -- One insert per approval. No caller may supply or update the server clock.
+ create table novelight_ai_session_private.owner_trial_start (
+   batch_id uuid primary key, started_at timestamptz not null default clock_timestamp()
+ );
+ revoke all on novelight_ai_session_private.owner_trial_start from public,anon,authenticated,service_role;
+ grant select,insert(batch_id) on novelight_ai_session_private.owner_trial_start to service_role;
  execute format($ddl$
  create or replace function public.novelight_ai_trial_scope() returns jsonb
  language plpgsql security invoker set search_path='' as $scope$
  declare
    b jsonb:=%L::jsonb; ops jsonb:=%L::jsonb;
    a uuid:=(b->>'actor_id')::uuid; k text; op uuid; spent bigint;
+   batch uuid:=(b->>'batch_id')::uuid; started timestamptz;
  begin
-   if current_user<>'service_role' or clock_timestamp() >= (b->>'expires_at')::timestamptz
+   if current_user<>'service_role'
       or public.novelight_ai_session_exists((b->>'session_id')::uuid,a) is not true
    then return null; end if;
    -- Service-only header selects an already approved entry. Never accept a
    -- browser header, operation, price, balance, deadline or actor from a caller.
    k:=current_setting('request.headers',true)::jsonb->>'x-novelight-owner-feature';
+   if k='start-'||batch::text then
+     insert into novelight_ai_session_private.owner_trial_start(batch_id)
+       select batch where clock_timestamp() < (b->>'start_by')::timestamptz
+       on conflict do nothing returning started_at into started;
+     if started is null then return null;end if;
+     return jsonb_build_object('target','owner-session-started','batch_id',batch,
+       'issued_at',started,'expires_at',started+interval '10 minutes');
+   end if;
+   select started_at into started from novelight_ai_session_private.owner_trial_start where batch_id=batch;
+   if started is null then
+     if k is not null or clock_timestamp()>=(b->>'start_by')::timestamptz then return null;end if;
+     return jsonb_build_object('target','owner-session-prepared','batch_id',batch,
+       'actor_id',a,'session_id',b->>'session_id','sha',b->>'sha','start_by',b->>'start_by');
+   end if;
+   if clock_timestamp()>=started+interval '10 minutes' then return null;end if;
+   b:=b||jsonb_build_object('issued_at',started,'expires_at',started+interval '10 minutes');
    if k is null or not ops ? k then
      return jsonb_build_object('target','owner-session-locked','batch_id',b->>'batch_id');
    end if;

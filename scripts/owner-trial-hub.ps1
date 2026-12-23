@@ -50,6 +50,15 @@ function Read-OwnerSession($child){
         $startButton.Enabled=$true
         $message.Text='本人認証済み。別途許可されたキーだけを入力してください。この操作では実行しません。'
         $secret.Focus()|Out-Null
+      }elseif($eventData.status -eq 'prepared'){
+        $script:choice=$eventData
+        $script:stage='prepared'
+        $secret.Visible=$passwordLabel.Visible=$false
+        $mode.Text='準備完了  /  未開始・実行不可'
+        $summary.Text="開始受付 $([DateTimeOffset]::FromUnixTimeMilliseconds($eventData.until).LocalDateTime.ToString('HH:mm:ss')) まで   /   開始後10分間"
+        $startButton.Text='試用開始'
+        $startButton.Enabled=$true
+        $message.Text='「試用開始」で10分間の計測を始めます。生成には機能の選択と個別の確認が必要です。'
       }elseif($eventData.status -eq 'ready'){
         $script:choice=$eventData
         $script:stage='ready';$mode.Text='本人限定・有料試用 / 個別確認必須'
@@ -63,7 +72,9 @@ function Read-OwnerSession($child){
           [void]$list.Items.Add($item)
         }
         $list.Enabled=$true
-        $summary.Text="選択可能 $($list.Items.Count) 件   /   1件ずつ   /   期限 $([DateTimeOffset]::FromUnixTimeMilliseconds($eventData.expires).LocalDateTime.ToString('HH:mm:ss'))"
+        $end=[DateTimeOffset]::FromUnixTimeMilliseconds($eventData.expires).LocalDateTime
+        $lastStart=[DateTimeOffset]::FromUnixTimeMilliseconds($eventData.lastStart).LocalDateTime
+        $summary.Text="選択可能 $($list.Items.Count) 件   /   新規受付 $($lastStart.ToString('HH:mm:ss')) まで   /   終了 $($end.ToString('HH:mm:ss'))"
         $balance.Text=('   残予算 ${0:F9}    /    1件の予約上限 250円    /    旧予約保全' -f ($eventData.remaining/1e9))
         $startButton.Text='選択した1件を実行';$startButton.Enabled=$true
         $message.Text='一覧から対象を選んでください。確認後に有料の実AIを1回だけ実行します。'
@@ -80,6 +91,8 @@ function Invoke-OwnerChoice {
     if(!$secret.Text){return}
     $cmd=@{action='key';value=$secret.Text}
     $secret.Clear();$secret.ClearUndo();$secret.Enabled=$false
+  }elseif($script:stage -eq 'prepared'){
+    $cmd=@{action='start';challenge=$script:choice.challenge}
   }elseif($script:stage -eq 'ready'){
     if($list.SelectedItems.Count -ne 1){return}
     $row=$list.SelectedItems[0].Tag
@@ -90,6 +103,7 @@ function Invoke-OwnerChoice {
   }else{return}
   $script:stage='waiting';$startButton.Enabled=$list.Enabled=$false
   $message.Text='処理中です。再送せずにお待ちください。'
+  if($cmd.action -eq 'key'){$message.Text='許可準備を待っています。「試用開始」が表示されるまで実行できません。'}
   try{Write-OwnerCommand $cmd}catch{Stop-InputBatch}finally{$cmd.Clear()}
 }
 function Invoke-InputBatch($payload){
@@ -277,7 +291,7 @@ if($OwnerSession){
   $script:stage='login'
   $window.Text='NOVELIGHT | 本人限定・統合試用'
   $mode.Text='実AI有料試用  /  本人認証待ち';$mode.ForeColor=[Drawing.Color]::Firebrick
-  $filter.Enabled=$false;$summary.Text='1セッション最大10分・各機能1回まで'
+  $filter.Enabled=$false;$summary.Text='準備は認証後最大10分・試用開始から10分・各機能1回まで'
   $list.Height=159;$list.Enabled=$false
   $review=New-HubField TextBox '' 25 323 950 122
   $review.Multiline=$true;$review.ReadOnly=$true;$review.ScrollBars='Vertical';$review.Height=122
