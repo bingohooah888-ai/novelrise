@@ -1,6 +1,7 @@
 #requires -Version 7.2
-param([switch]$CheckOnly)
+param([switch]$CheckOnly,[switch]$Hub,[switch]$OwnerText)
 $ErrorActionPreference='Stop'
+if($OwnerText -and ($Hub -or $CheckOnly -or $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-once' -or !$env:NOVELIGHT_OWNER_OPERATION -or !$env:NOVELIGHT_OWNER_FEATURE -or !$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY)){throw 'Owner trial unavailable'}
 # Detached Windows PowerShell hosts can otherwise decode Node output as OEM text.
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 if ($env:NODE_OPTIONS -or $env:NODE_TLS_REJECT_UNAUTHORIZED -eq '0' -or $env:VERCEL -or $env:VERCEL_ENV) { throw 'Unsafe runtime' }
@@ -8,20 +9,39 @@ $runner=Join-Path $PSScriptRoot 'local-prepublish.mjs'
 function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password) {
   $cli=(Get-ChildItem "$env:LOCALAPPDATA/npm-cache/_npx/*/node_modules/.bin/supabase.cmd" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
   if (!$cli) { throw 'Existing Supabase CLI required' }
-  $raw=& $cli projects api-keys --remote=wmlzjgvxgoyrovdhbqbg --reveal -o json 2>$null
+  $temporary=$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY
+  try{
+    $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY=$null
+    $raw=& $cli projects api-keys --remote=wmlzjgvxgoyrovdhbqbg --reveal -o json 2>$null
+  }finally{$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY=$temporary;$temporary=$null}
   if ($LASTEXITCODE) {throw 'Staging unavailable'}
   try {
     $keys=($raw -join "`n"|ConvertFrom-Json)
     $pub=($keys|Where-Object {$_.type -eq 'publishable' -and $_.name -eq 'default'}).api_key
     $srv=($keys|Where-Object {$_.type -eq 'secret' -and $_.name -eq 'default'}).api_key
     $OutputEncoding=[Text.UTF8Encoding]::new($false)
-    $output=@{pub=$pub;srv=$srv;action=$action;email=$email;password=$password}|ConvertTo-Json -Compress|node $runner 2>$null
+    $payload=@{pub=$pub;srv=$srv;action=$action;email=$email;password=$password}
+    if($OwnerText){
+      if($action -cne 'owner-text'){throw 'Unavailable'}
+      $payload.feature=$env:NOVELIGHT_OWNER_FEATURE
+      $payload.confirmedOperation=$env:NOVELIGHT_OWNER_OPERATION
+      return Invoke-InputBatch $payload
+    }
+    if($Hub){
+      if($action -notin @('hub','fixtures')){throw 'Input only'}
+      return Invoke-InputBatch $payload
+    }
+    $output=$payload|ConvertTo-Json -Compress|node $runner 2>$null
     if ($LASTEXITCODE) {throw 'Denied'}
     return ($output|ConvertFrom-Json)
   } catch {throw 'Staging check failed'}
 }
 Add-Type -AssemblyName System.Windows.Forms
 [Windows.Forms.Application]::EnableVisualStyles()
+if($Hub -or $OwnerText){
+  . (Join-Path $PSScriptRoot 'owner-trial-hub.ps1')
+  return
+}
 $form=[Windows.Forms.Form]::new()
 $form.Text='NOVELIGHT  |  投稿前チェック'
 $form.StartPosition='CenterScreen'

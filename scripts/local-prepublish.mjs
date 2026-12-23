@@ -1,6 +1,6 @@
 // Private Windows launcher only. No HTTP listener, cookie or JWT handoff.
 import { createClient } from '@supabase/supabase-js';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -88,11 +88,52 @@ async function run() {
       !['production', 'staging'].includes(env.NODE_ENV)
   );
   if (process.argv[2] === '--text') return { text: TRIAL_TEXT };
-  const { pub, srv, email, password, action } = JSON.parse(
-    readFileSync(0, 'utf8').replace(/^\uFEFF/, '')
-  );
+  const textHost = process.argv[2] === '--owner-text';
+  const hub = process.argv[2] === '--owner-input' || textHost;
+  if (textHost)
+    requireCheck(
+      env.NOVELIGHT_LOCAL_OWNER_TEXT === 'approved-once' &&
+        !env.NOVELIGHT_LOCAL_PREPUBLISH
+    );
+  if (hub && !textHost)
+    requireCheck(
+      !env.NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY &&
+        !env.NOVELIGHT_LOCAL_PREPUBLISH &&
+        [
+          'ENABLED',
+          'REVIEW_ENABLED',
+          'ADMIN_PREVIEW_ENABLED',
+          '020705_ONE_SHOT_ENABLED',
+          'TEXT_EXECUTION_ENABLED'
+        ].every(
+          (k) =>
+            !env['NOVELIGHT_AI_' + k] || env['NOVELIGHT_AI_' + k] === 'false'
+        )
+    );
+  const {
+    pub,
+    srv,
+    email,
+    password,
+    action,
+    marker,
+    feature,
+    confirmedOperation
+  } = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
   requireCheck(
     /^sb_secret_[\w-]+$/.test(srv) && /^sb_publishable_[\w-]+$/.test(pub)
+  );
+  requireCheck(
+    hub
+      ? (textHost
+          ? action === 'owner-text' &&
+            feature === env.NOVELIGHT_OWNER_FEATURE &&
+            confirmedOperation === env.NOVELIGHT_OWNER_OPERATION &&
+            typeof confirmedOperation === 'string'
+          : ['hub', 'fixtures'].includes(action)) &&
+          typeof marker === 'string' &&
+          existsSync(marker)
+      : !['hub', 'fixtures'].includes(action)
   );
   const service = createClient(STAGING, srv, options);
   const userClient = createClient(STAGING, pub, options);
@@ -114,9 +155,10 @@ async function run() {
       Object.values(runtime.data).every((x) => x === false || x === 0)
   );
   const grant = await readScope();
+  if (hub) requireCheck(grant === null);
   if (action === 'status' && !grant) return { status: 'closed' };
   const execute = action === 'execute';
-  requireCheck(['status', 'check', 'execute'].includes(action));
+  requireCheck(hub || ['status', 'check', 'execute'].includes(action));
   let scope;
   if (grant) {
     const actor = grant.actor_id;
@@ -252,12 +294,79 @@ async function run() {
           epochSeconds: Math.floor(Date.now() / 1000)
         })?.active
     );
-    return true;
+    return hub ? { user, sessionId: sid } : true;
   }
   try {
     requireCheck(
       ownerMatches(signed.user) && (!scope || scope.actorId === actor)
     );
+    if (hub) {
+      const { prepareHub, readBudget } = await import('./owner-trial-hub.mjs');
+      const until = Date.now() + 120000;
+      const active = () => Date.now() < until && existsSync(marker);
+      if (textHost) {
+        const { executeOwnerText } = await import('./owner-trial-text.mjs');
+        const { ownerRequest } = await import('./owner-trial-hub.mjs');
+        ownerRequest(feature);
+        await authorize(nonce);
+        // A new session must be approved separately. No automatic grant,
+        // no attempt to reuse the previous signed-out session.
+        while (active() && until - Date.now() > 85000 && !(await readScope())) {
+          await new Promise((resolve) => globalThis.setTimeout(resolve, 1500));
+        }
+        requireCheck(active() && until - Date.now() > 80000);
+        const reviewed = await executeOwnerText({
+          service,
+          feature,
+          confirmedOperation,
+          client: userClient,
+          actor,
+          nonce,
+          authorize,
+          sessionActive: checkSession,
+          active,
+          signal: globalThis.AbortSignal.timeout(75000)
+        });
+        requireCheck(reviewed?.result?.kind && active());
+        return { status: 'complete', feature, review: reviewed.result };
+      }
+      if (action === 'fixtures') {
+        const first = await authorize(nonce);
+        const before = await readBudget(service, actor);
+        const { prepareFixtures } = await import('./owner-trial-fixtures.mjs');
+        const result = await prepareFixtures(
+          service,
+          active,
+          undefined,
+          checkSession
+        );
+        const last = await authorize(nonce);
+        const after = await readBudget(service, actor);
+        requireCheck(
+          active() &&
+            first.sessionId === last.sessionId &&
+            before.totalMicros === after.totalMicros &&
+            before.remaining === after.remaining &&
+            before.used.size === after.used.size &&
+            [...before.used].every((k) => after.used.has(k))
+        );
+        return {
+          ...result,
+          status: 'fixtures',
+          prior: after.prior,
+          remaining: after.remaining
+        };
+      }
+      return await prepareHub({
+        client: userClient,
+        actor,
+        nonce,
+        authorize,
+        sessionActive: checkSession,
+        ledger: () => readBudget(service, actor),
+        active
+      });
+    }
     await authorize(nonce);
     if (!execute) return { status: 'verified' };
     const recorder = createTrialReceiptRecorder({

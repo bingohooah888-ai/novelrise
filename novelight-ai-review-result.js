@@ -2252,6 +2252,11 @@
   }
 
   globalThis.NovelightAiReviewResult = Object.freeze({
+    // Read-only screen metadata. This never mounts or enables a route.
+    screenFor(feature) {
+      const pages = Object.keys(pageFeatures).filter(page => pageFeatures[page].includes(feature));
+      return pages.length === 1 ? pages[0] : null;
+    },
     render,
     projectSelection,
     createScreenController,
