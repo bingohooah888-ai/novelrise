@@ -7,6 +7,7 @@ try{
   $catalog=& node $catalogPath --catalog | ConvertFrom-Json
 }finally{$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY=$transientKey;$transientKey=$null}
 if($LASTEXITCODE -or $catalog.rows.Count -ne 33){throw 'Catalog unavailable'}
+$coverMode=$OwnerSession -and $env:NOVELIGHT_LOCAL_EVIDENCE -ceq 'local-image-one-shot'
 $script:marker=$null
 $script:busy=$false
 $script:cancelled=$false
@@ -38,7 +39,18 @@ function Read-OwnerSession($child){
         return $eventData
       }
       if($script:cancelled){continue}
-      if($eventData.status -eq 'authenticated'){
+      if($eventData.status -eq 'rights' -and $coverMode){
+        $script:stage='rights'
+        $mode.Text='本人認証済み / 画像生成は停止中'
+        $summary.Text="候補 $($eventData.sha.Substring(0,12))   /   表紙1枚・本人の確認が必要です"
+        $balance.Text=('   残予算 ${0:F9}   /   予約なし' -f ($eventData.remaining/1e9))
+        $login.Visible=$loginLabel.Visible=$passwordLabel.Visible=$secret.Visible=$false
+        $rights.Visible=$true
+        $startButton.Enabled=$false;$startButton.Text='権利確認待ち'
+        $message.Text='「表紙の権利確認」を押してください。この確認で画像生成やキー発行は行いません。'
+      }elseif($eventData.status -eq 'authenticated'){
+        if($coverMode -and (!$eventData.coverChecked -or !$eventData.cover)){throw 'Stopped'}
+        $secret.Visible=$passwordLabel.Visible=$true
         $script:stage='key'
         $mode.Text='本人認証済み  /  実行許可待ち'
         $summary.Text="候補 $($eventData.sha.Substring(0,12))   /   キーはこのセッションだけで使用"
@@ -51,6 +63,7 @@ function Read-OwnerSession($child){
         $message.Text='本人認証済み。別途許可されたキーだけを入力してください。この操作では実行しません。'
         $rights.Visible=!($eventData.PSObject.Properties['coverChecked'] -and $eventData.coverChecked)
         if($eventData.coverChecked){$message.Text='表紙の本人申告と入力を確認しました。画像生成は無効です。'}
+        if($coverMode){$message.Text='権利申告済み。別途実行承認がある場合のみ一時キーを入力してください。画像生成はまだ行いません。';$secret.AccessibleName='一時キー（非表示）'}
         $secret.Focus()|Out-Null
       }elseif($eventData.status -eq 'prepared'){
         $script:choice=$eventData
@@ -67,7 +80,7 @@ function Read-OwnerSession($child){
         $secret.Visible=$passwordLabel.Visible=$false
         $list.Items.Clear()
         foreach($r in $catalog.rows){
-          if(!($r.input -or $r.fixture) -or $r.key -notin $eventData.features){continue}
+          if(!($(if($coverMode){$r.key -ceq 'art-generation'}else{$r.input -or $r.fixture})) -or $r.key -notin $eventData.features){continue}
           $item=[Windows.Forms.ListViewItem]::new($r.role)
           $item.Tag=$r
           foreach($v in @($r.label,'未使用・1回',$(if($r.fixture){'合成データ限定 / '+$r.screen}else{$r.screen}))){[void]$item.SubItems.Add($v)}
@@ -80,6 +93,18 @@ function Read-OwnerSession($child){
         $balance.Text=('   残予算 ${0:F9}    /    1件の予約上限 250円    /    旧予約保全' -f ($eventData.remaining/1e9))
         $startButton.Text='選択した1件を実行';$startButton.Enabled=$true
         $message.Text='一覧から対象を選んでください。確認後に有料の実AIを1回だけ実行します。'
+      }elseif($eventData.status -eq 'cover' -and $coverMode){
+        $bytes=[Convert]::FromBase64String($eventData.png)
+        $stream=[IO.MemoryStream]::new($bytes)
+        try{
+          $image=[Drawing.Image]::FromStream($stream,$false,$true)
+          if($image.Width -ne 1024 -or $image.Height -ne 1024){throw 'Invalid size'}
+          $preview=New-HubField PictureBox '' 25 148 950 404
+          $preview.SizeMode='Zoom';$preview.Image=[Drawing.Bitmap]::new($image)
+          $preview.BringToFront()
+          $window.Add_FormClosed({if($preview.Image){$preview.Image.Dispose()}}.GetNewClosure())
+          $balance.Text=('   精算後の残予算 ${0:F9}   /   候補のみ・保存や公開なし。閉じると消去します。' -f ($eventData.remaining/1e9))
+        }finally{if($image){$image.Dispose()};$stream.Dispose();[Array]::Clear($bytes,0,$bytes.Length);$eventData.png=$null}
       }elseif($eventData.status -eq 'result'){
         $review.Text=$eventData.display
         $balance.Text=('   精算後の残予算 ${0:F9}    /    旧予約保全' -f ($eventData.remaining/1e9))
@@ -99,9 +124,10 @@ function Invoke-OwnerChoice {
   }elseif($script:stage -eq 'ready'){
     if($list.SelectedItems.Count -ne 1){return}
     $row=$list.SelectedItems[0].Tag
-    if(!($row.input -or $row.fixture) -or $row.key -notin $script:choice.features){return}
+    if(!($(if($coverMode){$row.key -ceq 'art-generation'}else{$row.input -or $row.fixture})) -or $row.key -notin $script:choice.features){return}
     $source=if($row.fixture){'合成データ'}else{'本人専用の非公開合成作品'}
-    if([Windows.Forms.MessageBox]::Show($window,"$($row.label) の入力（$source）を実AIに送信して1回実行しますか？ 予約上限250円。送信後の停止でも課金される場合があります。",'本人限定の有料試用','YesNo','Warning','Button2') -ne 'Yes'){return}
+    $confirmText=if($coverMode){'表紙案「青い花と灯台。架空の風景。」をOpenAIで1枚生成し、画像を安全審査に送信しますか？ 250円予約。$0.16384は照合基準で請求上限の保証はありません。審査拒否・停止時も課金され得ます。再送なし。'}else{"$($row.label) の入力（$source）を実AIに送信して1回実行しますか？ 予約上限250円。送信後の停止でも課金される場合があります。"}
+    if([Windows.Forms.MessageBox]::Show($window,$confirmText,'本人限定の有料試用','YesNo','Warning','Button2') -ne 'Yes'){return}
     $cmd=@{action='run';feature=$row.key;challenge=$script:choice.challenge}
     $review.Clear()
   }else{return}
@@ -190,7 +216,7 @@ $startButton.BackColor=[Drawing.Color]::FromArgb(18,79,93)
 $startButton.ForeColor=[Drawing.Color]::White
 $stopButton=New-HubField Button '停止' 885 510 91 50
 $stopButton.Enabled=$false
-$message=New-HubField Label '本人処理済み11件。残るテキスト21件は合成データ限定です。画像生成は停止中です。' 25 577 950 48
+$message=New-HubField Label 'テキスト32件は本人処理済みです。画像は権利確認と別途許可が必要です。' 25 577 950 48
 $footer=New-HubField Label "接続先   https://wmlzjgvxgoyrovdhbqbg.supabase.co   /   確認後に自動サインアウト`n検証用の購読資格・管理者権限は合成データ限定。画像は権利未確認時の拒否のみ。全機能で実行停止中。" 25 635 955 60
 $footer.ForeColor=[Drawing.Color]::DimGray
 $script:report=$catalog
@@ -201,13 +227,14 @@ function Show-HubRows {
   $list.BeginUpdate()
   $list.Items.Clear()
   foreach($row in $all){
+    if($coverMode -and $row.key -cne 'art-generation'){continue}
     if($filter.SelectedIndex -eq 4 -and !$row.input){continue}
     if($filter.SelectedIndex -eq 5 -and ($row.input -or $row.key -eq 'prepublish-check')){continue}
     if($filter.SelectedIndex -in @(1,2,3) -and $row.role -ne $filter.Text){continue}
     $item=[Windows.Forms.ListViewItem]::new([string]$row.role)
     $item.Tag=$row
     [void]$item.SubItems.Add([string]$row.label)
-    $shown=switch($row.state){'入力確認待ち'{'使用済み（記録）'} '条件待ち'{if($row.key -eq 'art-generation'){'権利確認待ち'}else{'合成済（記録）'}} default{$row.state}}
+    $shown=switch($row.state){'入力確認待ち'{'使用済み（記録）'} '条件待ち'{if($row.key -eq 'art-generation'){'権利確認待ち'}else{'使用済み（記録）'}} default{$row.state}}
     [void]$item.SubItems.Add([string]$shown)
     [void]$item.SubItems.Add([string]$row.reason)
     if($row.state -eq '入力確認済み'){$item.ForeColor=[Drawing.Color]::DarkGreen}
@@ -216,7 +243,7 @@ function Show-HubRows {
     [void]$list.Items.Add($item)
   }
   $list.EndUpdate()
-  $summary.Text="全 $($all.Count) 機能    本人処理済み 11    合成入力 21    画像保留 1    実行許可 0"
+  $summary.Text="全 $($all.Count) 機能    本人処理済み 32    画像保留 1    実行許可 0"
   $kind=if($script:report.status -in @('checked','fixtures')){'照合時点'}else{'引継ぎ値'}
   $balance.Text=('   {0}     保守的累計 ${1:F9}      残予算 ${2:F9}      旧予約 250円を保全    /    追加予約なし' -f $kind,($script:report.prior/1e9),($script:report.remaining/1e9))
   $detail.Text='機能を選択すると識別名と必要条件を確認できます。'
@@ -296,15 +323,17 @@ if($OwnerSession){
   $rights=New-HubField Button '表紙の権利確認のみ（任意）' 25 510 330 50
   $rights.Visible=$false
   $rights.Add_Click({
-    if($script:stage -ne 'key' -or $script:cancelled -or $secret.Text){return}
+    if($script:stage -notin @('key','rights') -or $script:cancelled -or $secret.Text){return}
     if([Windows.Forms.MessageBox]::Show($window,'本人専用作品の表紙案「青い花と灯台。架空の風景。」の利用権利を確認しましたか？ この場で入力のみ確認し、生成・保存はしません。','画像の権利確認','YesNo','Question','Button2') -ne 'Yes'){return}
     $script:stage='waiting';$rights.Visible=$startButton.Enabled=$secret.Enabled=$false
     try{Write-OwnerCommand @{action='cover-rights';confirmed=$true}}catch{Stop-InputBatch}
   })
+  if($coverMode){$rights.Text='表紙の権利確認'}
   $script:stage='login'
   $window.Text='NOVELIGHT | 本人限定・統合試用'
   $mode.Text='実AI有料試用  /  本人認証待ち';$mode.ForeColor=[Drawing.Color]::Firebrick
   $filter.Enabled=$false;$summary.Text='準備は認証後最大10分・試用開始から10分・各機能1回まで'
+  if($coverMode){$mode.Text='表紙候補1枚 / 本人認証待ち';$summary.Text='青い花と灯台。架空の風景。 / 1024角・PNG・low・自動保存なし'}
   $list.Height=159;$list.Enabled=$false
   $review=New-HubField TextBox '' 25 323 950 122
   $review.Multiline=$true;$review.ReadOnly=$true;$review.ScrollBars='Vertical';$review.Height=122
@@ -327,7 +356,10 @@ if($OwnerText){
 }
 try{
   if($CheckOnly){
-    if(!$secret.UseSystemPasswordChar -or $list.Items.Count -ne 33 -or $stopButton.Enabled){throw 'Invalid form'}
+    if(!$secret.UseSystemPasswordChar -or $stopButton.Enabled){throw 'Invalid form'}
+    if($coverMode){
+      if($list.Items.Count -ne 1 -or $list.Items[0].Tag.key -cne 'art-generation' -or $list.Enabled -or $script:stage -ne 'login' -or $startButton.Text -ne '本人認証のみ'){throw 'Invalid cover form'}
+    }elseif($list.Items.Count -ne 33){throw 'Invalid catalog'}
     'Hub ready'
   }else{[void]$window.ShowDialog()}
 }finally{$secret.Clear();$window.Dispose()}

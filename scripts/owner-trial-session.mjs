@@ -2,7 +2,11 @@
 // The desktop receives only choices, amounts and allowlisted review text.
 import { verifyFixtureAnchor } from './owner-trial-fixtures.mjs';
 import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
-import { LOCAL_DRAFT } from '../api/_lib/ai/prepublish-trial-provider.js';
+import {
+  coverSelection,
+  checkCoverBalance,
+  runCover
+} from './owner-trial-cover.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -117,18 +121,11 @@ export async function checkCoverRights(ownerReader, token, confirmed) {
       guard(false);
     }
   });
-  await art.prepare(
-    {
-      novelId: String(LOCAL_DRAFT.workId),
-      purpose: 'cover',
-      brief: '青い花と灯台。架空の風景。',
-      rightsConfirmed: true
-    },
-    token
-  );
+  await art.prepare(coverSelection(confirmed), token);
 }
 export async function runOwnerSession({ service, scoped, lines, send, host }) {
-  const sha = sessionSha(),
+  const cover = process.env.NOVELIGHT_LOCAL_EVIDENCE === 'local-image-one-shot';
+  const sha = sessionSha(cover),
     { actor, authorize, nonce, active } = host;
   const first = await authorize(nonce);
   const fresh = async () => {
@@ -165,15 +162,22 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
   };
   const initial = await readBudget(service, actor);
   const keys = nextWindow(initial).alternatives;
-  guard(keys.length > 0);
+  if (cover) checkCoverBalance(initial);
+  else guard(keys.length > 0);
   const fixtureContents = keys.some(fixtureRole)
     ? Object.freeze(await verifyFixtureAnchor(service))
     : undefined;
   await fresh();
-  send({ status: 'authenticated', remaining: initial.remaining, sha });
-  let key;
+  send({
+    status: cover ? 'rights' : 'authenticated',
+    remaining: initial.remaining,
+    sha
+  });
+  let key, selection;
   try {
     let msg = await receive();
+    if (msg.action === 'stop') return;
+    if (cover) guard(msg.action === 'cover-rights' && msg.confirmed === true);
     if (msg.action === 'cover-rights') {
       await fresh();
       const ctx = await openOwnerInputs({
@@ -182,12 +186,14 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
       });
       guard(ctx.first.sessionId === first.sessionId);
       await checkCoverRights(ctx.owner, nonce, msg.confirmed);
+      if (cover) selection = coverSelection(msg.confirmed);
       await fresh();
       guard(Date.now() < deadline);
       send({
         status: 'authenticated',
         remaining: initial.remaining,
         sha,
+        cover,
         coverChecked: true
       });
       msg = await receive();
@@ -215,6 +221,7 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
     }
     await fresh();
     const start = startGate(prepared, first, sha, Date.now());
+    guard((prepared.feature_key === 'art-generation') === cover);
     await readBudget(service, actor, prepared);
     deadline = Math.min(deadline, start.view.until);
     guard(Date.now() < deadline);
@@ -231,6 +238,40 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
           trialMs
     );
     deadline = Date.parse(started.expires_at);
+    if (cover) {
+      const client = scoped('art-generation');
+      const grant = await readScope(client);
+      guard(
+        grant?.batch_id === started.batch_id &&
+          grant.issued_at === started.issued_at &&
+          grant.expires_at === started.expires_at
+      );
+      const gate = clickGate({
+        features: ['art-generation'],
+        remaining: initial.remaining,
+        lastStart: deadline - 150000,
+        expires: deadline
+      });
+      guard(Date.now() <= deadline - 150000);
+      send({ status: 'ready', ...gate.view() });
+      const click = await receive();
+      if (click.action === 'stop') return;
+      guard(gate.consume(click, Date.now()) === 'art-generation');
+      await fresh();
+      const result = await runCover({
+        selection,
+        host,
+        first,
+        service: client,
+        grant,
+        sha,
+        key
+      });
+      await fresh();
+      guard(Date.now() < deadline);
+      send({ status: 'cover', ...result });
+      return;
+    }
     const sessions = new Map(keys.map((k) => [k, scoped(k)]));
     const grants = (
       await Promise.all(

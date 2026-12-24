@@ -41,10 +41,10 @@ const pricing = {
   maxOutputTokens: 4096,
   maxInputTokens: TRIAL_MAX_INPUT_TOKENS
 };
-export function sessionSha() {
-  return localSha(true);
+export function sessionSha(cover = false) {
+  return localSha(true, cover);
 }
-function localSha(session = false) {
+function localSha(session = false, cover = false) {
   const env = process.env;
   requireTrue(
     env.NOVELIGHT_LOCAL_OWNER_TEXT ===
@@ -56,7 +56,9 @@ function localSha(session = false) {
       !env.NOVELIGHT_STAGING_SUPABASE_URL &&
       !env.NODE_OPTIONS &&
       !env.NOVELIGHT_LOCAL_PREPUBLISH &&
-      !env.NOVELIGHT_LOCAL_EVIDENCE &&
+      (cover
+        ? session && env.NOVELIGHT_LOCAL_EVIDENCE === 'local-image-one-shot'
+        : !env.NOVELIGHT_LOCAL_EVIDENCE) &&
       env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' &&
       !['production', 'staging'].includes(env.NODE_ENV) &&
       [

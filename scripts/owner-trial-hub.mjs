@@ -529,9 +529,9 @@ if (
     JSON.stringify({
       status: 'initial',
       rows: catalog(),
-      // Display-only snapshot after 11 settlements. Login reloads the ledger.
-      prior: 642662224,
-      remaining: 853320676,
+      // Display-only snapshot after 32 settlements. Login reloads the ledger.
+      prior: 665314578,
+      remaining: 830668322,
       enabled: false
     })
   );
