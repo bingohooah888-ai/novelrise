@@ -971,3 +971,46 @@ test('verification only: internal account, private anchor, isolated read-only sc
   env.NOVELIGHT_AI_INPUT_EXPIRES_AT = '1800000000';
   assert.equal((await send('official-faq-assistant')).statusCode, 404);
 });
+
+test('operator panel requires a live pinned owner and returns no account or content', async () => {
+  const probe = (f, body = { action: 'operator-access' }) =>
+    f.run(null, (req) => {
+      req.body = body;
+    });
+  const f = fixture();
+  const allowed = await probe(f);
+  assert.equal(allowed.statusCode, 200);
+  assert.deepEqual(allowed.body, {
+    operatorInput: true,
+    aiEnabled: false,
+    expiresAt: 1800000300
+  });
+  for (const change of [
+    ({ state }) => {
+      state.actor = COMMENT;
+    },
+    ({ state }) => {
+      state.active = false;
+    },
+    ({ env }) => {
+      env.NOVELIGHT_AI_INPUT_SHA = 'b'.repeat(40);
+    },
+    ({ env }) => {
+      env.NOVELIGHT_AI_INPUT_EXPIRES_AT = '1800000000';
+    },
+    ({ env }) => {
+      env.NOVELIGHT_AI_ENABLED = 'true';
+    },
+    ({ env }) => {
+      env.NOVELIGHT_AI_TEXT_EXECUTION_ENABLED = 'true';
+    }
+  ]) {
+    const blocked = fixture();
+    change(blocked);
+    assert.ok([403, 404].includes((await probe(blocked)).statusCode));
+  }
+  assert.equal(
+    (await probe(f, { action: 'operator-access', actorId: ACTOR })).statusCode,
+    400
+  );
+});

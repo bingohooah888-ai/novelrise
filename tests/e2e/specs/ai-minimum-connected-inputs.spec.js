@@ -15,7 +15,7 @@ const png = await sharp({
   .png()
   .toBuffer();
 
-async function fixture(page, name) {
+async function fixture(page, name, operator = null) {
   const requests = [];
   await page.route('**/*', async (route) => {
     const url = new globalThis.URL(route.request().url());
@@ -34,6 +34,7 @@ async function fixture(page, name) {
       return route.fulfill({
         json: {
           vercelEnv: 'preview',
+          operatorInput: operator !== null,
           supabase: { url: 'https://wmlzjgvxgoyrovdhbqbg.supabase.co' }
         }
       });
@@ -41,6 +42,23 @@ async function fixture(page, name) {
       expect(route.request().method()).toBe('POST');
       expect(route.request().headers()['x-novelight-input-preview']).toBe('1');
       const body = route.request().postDataJSON();
+      if (operator !== null) {
+        expect(body).toEqual({ action: 'operator-access' });
+        expect(route.request().headers().authorization).toBe(
+          'Bearer synthetic-browser-token'
+        );
+        requests.push(body);
+        return route.fulfill({
+          status: operator ? 200 : 403,
+          json: operator
+            ? {
+                operatorInput: true,
+                aiEnabled: false,
+                expiresAt: Math.floor(Date.now() / 1000) + 120
+              }
+            : {}
+        });
+      }
       requests.push(body);
       return route.fulfill({
         json: { ...body, sourceHash: 'a'.repeat(64), aiEnabled: false }
@@ -169,6 +187,7 @@ async function fixture(page, name) {
     },
     { name, comment }
   );
+  if (operator !== null) return requests;
   await page
     .getByRole('button', { name: '認証を確認して入力欄を開く' })
     .click();
@@ -314,3 +333,21 @@ test('image result is a local PNG blob revoked on clear, with no external image 
     local: true
   });
 });
+
+for (const name of ['story-notes.html', 'episode.html', 'search.html']) {
+  test('operator panel visibility and expiry on ' + name, async ({ page }) => {
+    const root = page.locator('[data-novelight-ai-review-host]');
+    await page.clock.install();
+    for (const owner of [false, true]) {
+      expect(await fixture(page, name, owner)).toEqual([
+        { action: 'operator-access' }
+      ]);
+      if (!owner) await expect(root).toBeHidden();
+      else {
+        await expect(root).toBeVisible();
+        await page.clock.fastForward(121000);
+        await expect(root).toBeHidden();
+      }
+    }
+  });
+}

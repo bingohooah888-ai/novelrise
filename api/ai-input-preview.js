@@ -151,19 +151,26 @@ export function createAiInputPreviewHandler({
           return fail(400, 'AI_INVALID_INPUT');
         body = JSON.parse(body);
       }
+      // Visibility only. No selection, source read, trial grant or execution.
+      const accessOnly =
+        !isolated &&
+        env.NOVELIGHT_AI_INPUT_VERIFICATION === undefined &&
+        body?.action === 'operator-access' &&
+        Object.keys(body).length === 1;
       if (
-        !body ||
-        typeof body !== 'object' ||
-        Array.isArray(body) ||
-        Object.keys(body).length !== 2 ||
-        !Object.hasOwn(body, 'selection') ||
-        (!FEATURES.has(body.featureKey) &&
-          !(
-            isSecondaryInput(body.featureKey) &&
-            !isolated &&
-            env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED === 'true'
-          )) ||
-        Buffer.byteLength(JSON.stringify(body)) > 8192
+        !accessOnly &&
+        (!body ||
+          typeof body !== 'object' ||
+          Array.isArray(body) ||
+          Object.keys(body).length !== 2 ||
+          !Object.hasOwn(body, 'selection') ||
+          (!FEATURES.has(body.featureKey) &&
+            !(
+              isSecondaryInput(body.featureKey) &&
+              !isolated &&
+              env.NOVELIGHT_AI_SECONDARY_INPUT_ENABLED === 'true'
+            )) ||
+          Buffer.byteLength(JSON.stringify(body)) > 8192)
       ) {
         return fail(400, 'AI_INVALID_INPUT');
       }
@@ -248,9 +255,10 @@ export function createAiInputPreviewHandler({
             }
           }
         });
-        const sessionCheck = secondary
-          ? createOfflineAccountSessionCheck
-          : createOfflineOwnerSessionCheck;
+        const sessionCheck =
+          accessOnly || secondary
+            ? createOfflineAccountSessionCheck
+            : createOfflineOwnerSessionCheck;
         observe = sessionCheck({
           nowEpochSeconds,
           verifySignedClaims: async (bearer) => {
@@ -296,6 +304,20 @@ export function createAiInputPreviewHandler({
         },
         nowEpochSeconds
       };
+      if (accessOnly) {
+        await dependencies.verifyUser(token);
+        const session = await dependencies.checkSession({
+          bearerToken: token,
+          actorId: operator
+        });
+        if (session?.active !== true) throw Error('AI_ACCESS_DENIED');
+        guardTime();
+        return res.status(200).json({
+          operatorInput: true,
+          aiEnabled: false,
+          expiresAt: Number(env.NOVELIGHT_AI_INPUT_EXPIRES_AT)
+        });
+      }
       let adminSource = observer;
       if (verification) {
         await dependencies.verifyUser(token);

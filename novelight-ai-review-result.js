@@ -1405,6 +1405,32 @@
     if (host) host.textExecutionEnabled = facts.aiTextExecutionEnabled === true;
   }
 
+  // This check grants visibility only. Every selection still goes through
+  // the original server-side session, audience and source checks.
+  async function verifyOperatorPanel(root, client, host, session) {
+    if (!host.current() || !host.matchesSession(session)) throw new Error('unavailable');
+    if (!host.operatorInput) return;
+    if (host.textExecutionEnabled) throw new Error('unavailable');
+    const win = root.ownerDocument.defaultView;
+    const response = await win.fetch('/api/ai-input-preview', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Novelight-Input-Preview': '1',
+        Authorization: 'Bearer ' + session.access_token },
+      body: JSON.stringify({ action: 'operator-access' })
+    });
+    if (!response.ok) throw new Error('unavailable');
+    const access = await response.json();
+    const after = await client.auth.getSession();
+    const remaining = access.expiresAt * 1000 - Date.now();
+    if (access.operatorInput !== true || access.aiEnabled !== false ||
+        !Number.isSafeInteger(access.expiresAt) || remaining <= 0 || remaining > 3600000 ||
+        after?.error || !host.matchesSession(after?.data?.session) || !host.current()) {
+      throw new Error('unavailable');
+    }
+    const timer = win.setTimeout(host.dispose, remaining);
+    host.cleanups.push(() => win.clearTimeout(timer));
+  }
+
   // Explicit consent, prepare, then a single user-triggered POST. Uses the
   // existing form/ticket/renderer and lifecycle erasure, never trial fixtures.
   function mountTextExecution(root, client, host, section, feature, form) {
@@ -1784,6 +1810,8 @@
         host.dispose();
         return false;
       }
+      await verifyStagingInputServer(root);
+      await verifyOperatorPanel(root, client, host, session);
     } catch {
       host.dispose();
       return false;
@@ -2051,6 +2079,7 @@
         host.dispose();
         return false;
       }
+      await verifyOperatorPanel(root, client, host, session);
       const doc = root.ownerDocument;
       const heading = doc.createElement('h2');
       heading.textContent = 'Staging限定・作者AI入力確認（実行停止中）';
@@ -2114,6 +2143,7 @@
       if (identity?.error || identity?.data?.user?.id !== scope.actorId || identity.data.user.is_anonymous === true) throw new Error('unavailable');
       const after = await client.auth.getSession();
       if (after?.error || !host.matchesSession(after?.data?.session) || !host.current()) throw new Error('unavailable');
+      await verifyOperatorPanel(root, client, host, session);
       scope.accessToken = null;
       const doc = root.ownerDocument;
       const heading = doc.createElement('h2'); heading.textContent = 'Staging限定・既読範囲の入力確認';
