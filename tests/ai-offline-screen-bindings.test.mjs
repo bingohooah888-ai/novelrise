@@ -442,6 +442,16 @@ function stagingFixture() {
     pathname: '/' + page
   };
   client.supabaseUrl = 'https://wmlzjgvxgoyrovdhbqbg.supabase.co';
+  doc.defaultView.fetch = async (path) => {
+    assert.equal(path, '/api/staging-environment-facts');
+    return {
+      ok: true,
+      json: async () => ({
+        vercelEnv: 'preview',
+        supabase: { url: client.supabaseUrl }
+      })
+    };
+  };
   client.auth.getSession = async () => ({ data: { session } });
   client.auth.onAuthStateChange = (fn) => {
     events.set('auth', fn);
