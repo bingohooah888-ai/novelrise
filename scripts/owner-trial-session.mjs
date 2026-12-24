@@ -4,6 +4,8 @@ import { verifyFixtureAnchor } from './owner-trial-fixtures.mjs';
 import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
 import {
   coverSelection,
+  coverQuote,
+  verifyCoverKey,
   checkCoverBalance,
   runCover
 } from './owner-trial-cover.mjs';
@@ -31,6 +33,8 @@ const trialMs = 600000;
 
 export function startGate(prepared, identity, sha, now) {
   const until = Date.parse(prepared?.start_by);
+  const cover = prepared?.feature_key === 'art-generation';
+  const ready = Date.parse(prepared?.prepared_at);
   guard(
     prepared?.target === 'owner-session-prepared' &&
       prepared.actor_id === identity.user.id &&
@@ -38,7 +42,7 @@ export function startGate(prepared, identity, sha, now) {
       prepared.sha === sha &&
       /^[a-f0-9-]{36}$/.test(prepared.batch_id || '') &&
       until > now &&
-      until <= now + 60000
+      (cover ? ready <= now && until - ready === trialMs : until <= now + 60000)
   );
   let challenge = randomUUID();
   return {
@@ -222,15 +226,25 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
     await fresh();
     const start = startGate(prepared, first, sha, Date.now());
     guard((prepared.feature_key === 'art-generation') === cover);
-    await readBudget(service, actor, prepared);
-    deadline = Math.min(deadline, start.view.until);
+    const preparedState = await readBudget(service, actor, prepared);
+    guard(Date.now() < deadline);
+    if (cover) checkCoverBalance(preparedState);
+    deadline = cover ? start.view.until : Math.min(deadline, start.view.until);
     guard(Date.now() < deadline);
     send({ ...start.view, until: deadline });
     const choice = await receive();
     if (choice.action === 'stop') return;
     await fresh();
     guard(Date.now() < deadline);
-    const started = await readScope(scoped(start.consume(choice, Date.now())));
+    const selector = start.consume(choice, Date.now());
+    if (cover) {
+      guard(sessionSha(true) === sha && active() && Date.now() < deadline);
+      await verifyCoverKey(key);
+      await fresh();
+      checkCoverBalance(await readBudget(service, actor, prepared));
+      guard(active() && Date.now() < deadline);
+    }
+    const started = await readScope(scoped(selector));
     guard(
       started?.target === 'owner-session-started' &&
         started.batch_id === prepared.batch_id &&
@@ -241,8 +255,11 @@ export async function runOwnerSession({ service, scoped, lines, send, host }) {
     if (cover) {
       const client = scoped('art-generation');
       const grant = await readScope(client);
+      coverQuote(grant, first, sha, Date.now());
       guard(
         grant?.batch_id === started.batch_id &&
+          grant.prepared_at === prepared.prepared_at &&
+          grant.start_by === prepared.start_by &&
           grant.issued_at === started.issued_at &&
           grant.expires_at === started.expires_at
       );

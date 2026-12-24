@@ -55,8 +55,8 @@ begin
  then raise exception 'Session changed or cover attempted';end if;
  base:=jsonb_build_object('actor_id',a,'session_id',sid,'work_id',7072,'episode_id',9324,
   'sha',spec->>'sha','provider_project_id',spec->>'project','provider_prerequisites_verified',true,
-  'batch_id',gen_random_uuid(),'start_by',checked+interval '60 seconds',
-  'usage_checked_at',checked,'model','gpt-image-2.5-sunburst-2026-09-08',
+  'batch_id',gen_random_uuid(),'prepared_at',issued,'start_by',issued+interval '10 minutes',
+  'provider_checked_at',checked,'model','gpt-image-2.5-sunburst-2026-09-08',
   'feature_key','art-generation','operation_id',op,'single_image_exception',true,'rights_confirmed',true,
   'moderation_approved',true,'micro_jpy_per_usd',231000000,'approvals',spec->'approvals','cap_micros',250000000);
  -- One insert per approval. No caller may supply or update the server clock.
@@ -80,6 +80,18 @@ begin
    -- browser header, operation, price, balance, deadline or actor from a caller.
    k:=current_setting('request.headers',true)::jsonb->>'x-novelight-owner-feature';
    if k='start-'||batch::text then
+     -- Check the ledger again under the reservation lock before stamping the
+     -- one immutable execution window. No permission to dispatch before this.
+     perform pg_advisory_xact_lock(471927,20261027);
+     if public.novelight_ai_session_exists((b->>'session_id')::uuid,a) is not true
+       or not exists(select 1 from public.novelight_ai_runtime_settings where singleton=1 and not enabled
+         and user_day_cap_micros=0 and user_month_cap_micros=0 and global_day_cap_micros=0 and global_month_cap_micros=0)
+       or (select count(*)<>103 or count(*) filter(where status='reserved')<>1
+          or count(*) filter(where actor_id=a and feature_key='art-generation')<>0
+          or sum(case when status='reserved' then ceiling_micros else charged_micros end)<>300214373
+          or coalesce(sum(ceil(charged_micros::numeric*1000/231)) filter(where actor_id=a and feature_key<>'prepublish-check' and status='settled'),0)<>34042878
+          from public.novelight_ai_usage_requests)
+     then return null;end if;
      insert into novelight_ai_session_private.owner_trial_start(batch_id)
        select batch where clock_timestamp() < (b->>'start_by')::timestamptz
        on conflict do nothing returning started_at into started;
@@ -91,10 +103,11 @@ begin
    if started is null then
      if k is not null or clock_timestamp()>=(b->>'start_by')::timestamptz then return null;end if;
      return jsonb_build_object('target','owner-session-prepared','feature_key','art-generation','batch_id',batch,
-       'actor_id',a,'session_id',b->>'session_id','sha',b->>'sha','start_by',b->>'start_by');
+       'actor_id',a,'session_id',b->>'session_id','sha',b->>'sha',
+       'prepared_at',b->>'prepared_at','start_by',b->>'start_by');
    end if;
    if clock_timestamp()>=started+interval '10 minutes' then return null;end if;
-   b:=b||jsonb_build_object('issued_at',started,'expires_at',started+interval '10 minutes');
+   b:=b||jsonb_build_object('usage_checked_at',started,'issued_at',started,'expires_at',started+interval '10 minutes');
    if k is distinct from 'art-generation' then return null;end if;
    return b||jsonb_build_object('target','local-owner-cover-v1',
      'prior_nano_usd',665314578,'remaining_nano_usd',830668322,

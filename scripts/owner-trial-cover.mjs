@@ -48,8 +48,31 @@ export function checkCoverBalance(state) {
       state.totalMicros + TRIAL_CAP_MICROS <= carry.runtimeCapMicros
   );
 }
+// Metadata only. Never probe a generation endpoint or accept a denied key.
+export async function verifyCoverKey(key, request = globalThis.fetch) {
+  guard(/^sk-proj-[A-Za-z0-9_-]{20,}$/.test(key || ''));
+  const response = await request(
+    'https://api.openai.com/v1/models/' + policy.model,
+    {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: globalThis.AbortSignal.timeout(5000),
+      headers: {
+        Authorization: 'Bearer ' + key,
+        'OpenAI-Project': ANALYTICS_PROJECT
+      }
+    }
+  );
+  guard(response.status === 200);
+  const data = await response.json();
+  guard(data?.object === 'model' && data.id === policy.model && !data.error);
+}
 export function coverQuote(g, first, sha, now) {
   const until = Date.parse(g.expires_at),
+    ready = Date.parse(g.prepared_at),
+    startBy = Date.parse(g.start_by),
+    providerChecked = Date.parse(g.provider_checked_at),
     issued = Date.parse(g.issued_at),
     checked = Date.parse(g.usage_checked_at);
   guard(
@@ -81,8 +104,12 @@ export function coverQuote(g, first, sha, now) {
         currencyQuoteVerified: true
       }) &&
       g.micro_jpy_per_usd === 231000000 &&
-      checked <= issued &&
-      issued - checked <= 60000 &&
+      providerChecked <= ready &&
+      ready - providerChecked <= 60000 &&
+      startBy - ready === 600000 &&
+      ready <= issued &&
+      issued < startBy &&
+      checked === issued &&
       now - checked < 600000 &&
       issued <= now &&
       until - issued === 600000 &&

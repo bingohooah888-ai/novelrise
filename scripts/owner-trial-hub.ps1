@@ -73,7 +73,7 @@ function Read-OwnerSession($child){
         $summary.Text="開始受付 $([DateTimeOffset]::FromUnixTimeMilliseconds($eventData.until).LocalDateTime.ToString('HH:mm:ss')) まで   /   開始後10分間"
         $startButton.Text='試用開始'
         $startButton.Enabled=$true
-        $message.Text='「試用開始」で10分間の計測を始めます。生成には機能の選択と個別の確認が必要です。'
+        $message.Text=if($coverMode){'準備完了から10分以内に「試用開始」を押してください。本人・キー・予算を再確認後、別の10分間が始まります。開始だけでは生成しません。'}else{'「試用開始」で10分間の計測を始めます。生成には機能の選択と個別の確認が必要です。'}
       }elseif($eventData.status -eq 'ready'){
         $script:choice=$eventData
         $script:stage='ready';$mode.Text='本人限定・有料試用 / 個別確認必須'

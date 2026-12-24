@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
+import { startGate } from '../scripts/owner-trial-session.mjs';
 import {
+  verifyCoverKey,
   coverSelection,
   checkCoverBalance,
   coverQuote,
@@ -44,6 +46,9 @@ const g = {
   moderation_approved: true,
   micro_jpy_per_usd: 231000000,
   issued_at: new Date(now).toISOString(),
+  prepared_at: new Date(now - 599000).toISOString(),
+  start_by: new Date(now + 1000).toISOString(),
+  provider_checked_at: new Date(now - 609000).toISOString(),
   usage_checked_at: new Date(now).toISOString(),
   expires_at: new Date(now + 600000).toISOString(),
   approvals: {
@@ -54,6 +59,60 @@ const g = {
     currencyQuoteVerified: true
   }
 };
+test('cover acceptance and execution are distinct immutable ten-minute windows', () => {
+  const prepared = { ...g, target: 'owner-session-prepared' };
+  const ready = now - 599000;
+  const gate = startGate(prepared, first, sha, ready);
+  assert.equal(gate.view.until, ready + 600000);
+  const choice = { action: 'start', challenge: gate.view.challenge };
+  assert.equal(gate.consume(choice, now), 'start-' + g.batch_id);
+  assert.throws(() => gate.consume(choice, now + 1));
+  const late = startGate(prepared, first, sha, now);
+  assert.throws(() =>
+    late.consume({ ...choice, challenge: late.view.challenge }, now + 1000)
+  );
+  assert.throws(() =>
+    startGate(
+      { ...prepared, start_by: new Date(now + 1001).toISOString() },
+      first,
+      sha,
+      now
+    )
+  );
+  assert.throws(() =>
+    startGate({ ...prepared, feature_key: undefined }, first, sha, ready)
+  );
+  assert.equal(coverQuote(g, first, sha, now + 450000).expiresAt, g.expires_at);
+  for (const patch of [
+    { issued_at: g.start_by },
+    { usage_checked_at: g.prepared_at },
+    { expires_at: new Date(now + 600001).toISOString() },
+    { provider_checked_at: new Date(ready - 60001).toISOString() }
+  ])
+    assert.throws(() => coverQuote({ ...g, ...patch }, first, sha, now));
+});
+test('start checks the restricted key against the pinned model without sending input', async () => {
+  const key = 'sk-proj-' + randomUUID();
+  const ok = { object: 'model', id: g.model };
+  const mock = (status, payload) => async (url, opts) => {
+    assert.equal(url, 'https://api.openai.com/v1/models/' + g.model);
+    assert.equal(opts.method, 'GET');
+    assert.equal(opts.body, undefined);
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.headers['OpenAI-Project'], ANALYTICS_PROJECT);
+    assert.equal(opts.headers.Authorization, 'Bearer ' + key);
+    return { status, json: async () => payload };
+  };
+  await verifyCoverKey(key, mock(200, ok));
+  for (const status of [401, 403, 429, 500])
+    await assert.rejects(verifyCoverKey(key, mock(status, ok)));
+  await assert.rejects(verifyCoverKey(key, mock(200, { ...ok, id: 'other' })));
+  await assert.rejects(
+    verifyCoverKey(key, async () => {
+      throw Error('disconnected');
+    })
+  );
+});
 test('owner cover only after all settlements, explicit rights and fresh independent approval', () => {
   const state = {
     used: new Set(
