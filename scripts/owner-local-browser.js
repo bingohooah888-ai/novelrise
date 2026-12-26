@@ -159,6 +159,8 @@
     if (closed || sending || !value.mayRequest || config.continuation !== true)
       return;
     if (config.textWindow && (!config.started || config.attempts >= 3)) return;
+    // Story notes builds its own heading after the user opens the input form.
+    balanceLabel ??= doc.querySelector('[data-novelight-ai-review-host] > h2');
     currentPanel?.remove();
     const panel = el('section', '', doc.body);
     currentPanel = panel;
@@ -208,8 +210,17 @@
         )
           deny();
         if (config.textWindow) {
-          balanceLabel.textContent =
-            '本人限定　残予算 $' + (result.remainingNanoUsd / 1e9).toFixed(9);
+          if (
+            config.attempts !== 2 ||
+            result.attempts !== 3 ||
+            result.remainingNanoUsd >= 822300212 ||
+            typeof result.display !== 'string' ||
+            !result.display.trim()
+          )
+            deny();
+          if (balanceLabel)
+            balanceLabel.textContent =
+              '本人限定　残予算 $' + (result.remainingNanoUsd / 1e9).toFixed(9);
           config.attempts = result.attempts;
           counter.textContent = '　精算済み ' + result.attempts + '/3　';
         }
@@ -375,7 +386,7 @@
       if (!config.started) {
         const start = el(
           'button',
-          '本人試験を再開（作品分析のみ・残り2回・最長60分）',
+          '本人試験を再開（作品分析のみ・残り1回・最長60分）',
           bar
         );
         start.type = 'button';

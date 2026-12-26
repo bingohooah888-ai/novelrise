@@ -11,11 +11,14 @@ function fixture() {
   let now = 2000000;
   const clock = () => now;
   const state = {
-    remaining: 823275477,
-    prior: 672707423,
-    totalMicros: 301922120,
-    counts: new Map([['writing-assistant', 1]]),
-    requests: new Set(Array.from({ length: 34 }, (_, i) => i))
+    remaining: 822300212,
+    prior: 673682688,
+    totalMicros: 302147406,
+    counts: new Map([
+      ['writing-assistant', 1],
+      [feature, 1]
+    ]),
+    requests: new Set(Array.from({ length: 35 }, (_, i) => i))
   };
   const run = textWindow({
     sha,
@@ -33,7 +36,7 @@ function fixture() {
     op: (key = feature) => run.operation(actor, state, key, digest)
   };
 }
-test('resume only slots two and three, reject image and writing replay', async () => {
+test('resume only the final slot, reject image and writing replay', async () => {
   const { state, clock, advance, start, op } = fixture();
   await assert.rejects(op());
   advance(1200000);
@@ -42,27 +45,26 @@ test('resume only slots two and three, reject image and writing replay', async (
   await assert.rejects(start());
   await assert.rejects(op('art-generation'));
   await assert.rejects(op('writing-assistant'));
-  for (let n = 1; n <= 2; n++) {
-    const { grant: g } = await op();
-    assert.equal(g.ordinal, n);
-    assert.equal(g.slot, n + 1);
-    assert.equal(Date.parse(g.started_at), at);
-    assert.equal(Date.parse(g.expires_at) - clock(), 600000);
-    assert.equal(
-      checkContinuation(g, actor, state, sha, feature, digest, clock()),
-      g.request_hash
-    );
-    await assert.rejects(op());
-    state.requests.add(g.request_hash);
-    state.counts.set(feature, n);
-    state.remaining -= 308000;
-    state.prior += 308000;
-    state.totalMicros += 71148;
-    assert.throws(() =>
-      checkContinuation(g, actor, state, sha, feature, digest, clock())
-    );
-    advance(750000);
-  }
+
+  const { grant: g } = await op();
+  assert.equal(g.ordinal, 2);
+  assert.equal(g.slot, 3);
+  assert.equal(Date.parse(g.started_at), at);
+  assert.equal(Date.parse(g.expires_at) - clock(), 600000);
+  assert.equal(
+    checkContinuation(g, actor, state, sha, feature, digest, clock()),
+    g.request_hash
+  );
+  await assert.rejects(op());
+  state.requests.add(g.request_hash);
+  state.counts.set(feature, 2);
+  state.remaining -= 308000;
+  state.prior += 308000;
+  state.totalMicros += 71148;
+  assert.throws(() =>
+    checkContinuation(g, actor, state, sha, feature, digest, clock())
+  );
+
   await assert.rejects(op());
 });
 test('per-operation expiry clips to session and hard stop, with no deadline reset', async () => {
@@ -79,16 +81,19 @@ test('per-operation expiry clips to session and hard stop, with no deadline rese
 
 test('resume rejects reset and allows only work analysis for one hour after a fresh start', async () => {
   const reset = fixture();
-  reset.state.requests.delete(33);
+  reset.state.requests.delete(34);
   await assert.rejects(reset.start());
+  const wrong = fixture();
+  wrong.state.counts.set(feature, 0);
+  await assert.rejects(wrong.start());
   const f = fixture();
   const at = Date.parse('2026-12-27T07:30:00+09:00');
   f.advance(at - f.clock());
   const until = at + 3600000;
   assert.equal(await f.start({ ...actor, exp: until / 1000 + 6000 }), until);
   await assert.rejects(f.op('novel-bible'));
-  assert.equal(f.run.attempts, 1);
-  assert.equal((await f.op()).grant.slot, 2);
+  assert.equal(f.run.attempts, 2);
+  assert.equal((await f.op()).grant.slot, 3);
   f.advance(3600000);
   assert.equal(f.run.active(), false);
   await assert.rejects(f.start({ ...actor, exp: until / 1000 + 6000 }));
