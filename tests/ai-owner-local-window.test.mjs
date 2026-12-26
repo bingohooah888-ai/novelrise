@@ -6,16 +6,16 @@ import { checkContinuation } from '../scripts/owner-local-budget.mjs';
 const sha = 'a'.repeat(40);
 const digest = 'b'.repeat(64);
 const actor = { user: { id: 'owner' }, sessionId: 'sid', exp: 9999999 };
-const feature = 'writing-assistant';
+const feature = 'work-analysis';
 function fixture() {
   let now = 2000000;
   const clock = () => now;
   const state = {
-    remaining: 824468322,
-    prior: 671514578,
-    totalMicros: 301646573,
-    counts: new Map(),
-    requests: new Set(Array.from({ length: 33 }, (_, i) => i))
+    remaining: 823275477,
+    prior: 672707423,
+    totalMicros: 301922120,
+    counts: new Map([['writing-assistant', 1]]),
+    requests: new Set(Array.from({ length: 34 }, (_, i) => i))
   };
   const run = textWindow({
     sha,
@@ -33,7 +33,7 @@ function fixture() {
     op: (key = feature) => run.operation(actor, state, key, digest)
   };
 }
-test('preparation never starts the clock, start is single-use, no fourth slot or image', async () => {
+test('resume only slots two and three, reject image and writing replay', async () => {
   const { state, clock, advance, start, op } = fixture();
   await assert.rejects(op());
   advance(1200000);
@@ -41,10 +41,11 @@ test('preparation never starts the clock, start is single-use, no fourth slot or
   assert.equal(await start(), at + 3600000);
   await assert.rejects(start());
   await assert.rejects(op('art-generation'));
-  for (let n = 1; n <= 3; n++) {
+  await assert.rejects(op('writing-assistant'));
+  for (let n = 1; n <= 2; n++) {
     const { grant: g } = await op();
     assert.equal(g.ordinal, n);
-    assert.equal(g.slot, n);
+    assert.equal(g.slot, n + 1);
     assert.equal(Date.parse(g.started_at), at);
     assert.equal(Date.parse(g.expires_at) - clock(), 600000);
     assert.equal(
@@ -74,4 +75,16 @@ test('per-operation expiry clips to session and hard stop, with no deadline rese
     assert.equal(run.active(), false);
     await assert.rejects(start());
   }
+});
+
+test('resume rejects reset and clips to original deadline', async () => {
+  const reset = fixture();
+  reset.state.requests.delete(33);
+  await assert.rejects(reset.start());
+  const f = fixture();
+  const until = Date.parse('2026-12-27T01:32:13+09:00');
+  f.advance(until - 200000 - f.clock());
+  assert.equal(await f.start({ ...actor, exp: until / 1000 + 6000 }), until);
+  f.advance(200000);
+  await assert.rejects(f.op());
 });

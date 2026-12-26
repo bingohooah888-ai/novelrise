@@ -152,7 +152,7 @@
     parent.appendChild(node);
     return node;
   };
-  let counter;
+  let counter, balanceLabel;
   let currentPanel,
     sending = false;
   function offer(value, label, consent) {
@@ -208,6 +208,8 @@
         )
           deny();
         if (config.textWindow) {
+          balanceLabel.textContent =
+            '本人限定　残予算 $' + (result.remainingNanoUsd / 1e9).toFixed(9);
           config.attempts = result.attempts;
           counter.textContent = '　精算済み ' + result.attempts + '/3　';
         }
@@ -223,6 +225,8 @@
           img.src = 'data:image/png;base64,' + result.png;
         } else output.textContent += result.display;
       } catch {
+        if (counter) counter.textContent = '　精算状況は要照合　';
+        if (balanceLabel) balanceLabel.textContent = '残予算は要照合です';
         output.textContent =
           '停止しました。送信・精算の有無を照合するまで再実行しないでください。';
       } finally {
@@ -274,7 +278,7 @@
       root.replaceChildren();
       const title = el('h2', page.label + '　本人限定AI', root);
       title.style.cssText = 'font-size:21px;margin:0;color:#143449';
-      el(
+      balanceLabel = el(
         'div',
         (config.continuation
           ? '本人限定　残予算 $'
@@ -371,7 +375,7 @@
       if (!config.started) {
         const start = el(
           'button',
-          '本人試験を開始（最大60分・テキスト3回）',
+          '本人試験を再開（残り2回・1:32:13まで）',
           bar
         );
         start.type = 'button';
@@ -382,7 +386,7 @@
             start.disabled ||
             closed ||
             !w.confirm(
-              '本人限定の利用時間を開始します。開始後の延長はできません。生成には毎回確認が必要です。'
+              '本人限定の利用を再開します。開始後の延長はできません。生成には毎回確認が必要です。'
             )
           )
             return;

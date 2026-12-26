@@ -320,7 +320,10 @@ async function input(
   );
   const mayRequest = Boolean(
     continuationKey &&
-    (!textRun || (textRun.active() && textRun.attempts < 3)) &&
+    (!textRun ||
+      (textRun.active() &&
+        textRun.attempts < 3 &&
+        request.featureKey !== 'writing-assistant')) &&
     imageOnly === (request.featureKey === 'art-generation') &&
     checkCapacity(ctx.state, request.featureKey)
   );

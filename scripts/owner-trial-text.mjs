@@ -292,6 +292,7 @@ export async function executeOwnerText({
         sha,
         feature,
         digest: continuation.digest,
+        waitForReceipt: () => pending,
         recorder
       })
     : createSupabaseAiBudget({

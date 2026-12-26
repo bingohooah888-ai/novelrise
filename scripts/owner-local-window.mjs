@@ -40,7 +40,7 @@ export function textWindow({
     end,
     session,
     blocked = false,
-    attempts = 0;
+    attempts = 1;
   const active = () =>
     !blocked &&
     started !== undefined &&
@@ -50,9 +50,12 @@ export function textWindow({
   const slot = (state) => state.requests.size - 33;
   const ready = async (identity, state) => {
     ensure(
-      slot(state) === 0 &&
-        state.remaining === 824468322 &&
-        state.totalMicros === 301646573
+      slot(state) === 1 &&
+        state.counts.size === 1 &&
+        state.counts.get('writing-assistant') === 1 &&
+        state.remaining === 823275477 &&
+        state.prior === 672707423 &&
+        state.totalMicros === 301922120
     );
     const probe = {
       target: 'owner-text-ready',
@@ -96,7 +99,11 @@ export function textWindow({
         session = identity.sessionId;
         started = at;
         epoch = tick;
-        end = Math.min(started + hour, identity.exp * 1000);
+        end = Math.min(
+          started + hour,
+          identity.exp * 1000,
+          Date.parse('2026-12-27T01:32:13+09:00')
+        );
         ensure(end - now() >= 90000);
       } finally {
         blocked = started !== undefined && !(end - now() >= 90000);
@@ -110,6 +117,7 @@ export function textWindow({
           slot(state) === attempts &&
           attempts < 3 &&
           feature !== 'art-generation' &&
+          feature !== 'writing-assistant' &&
           checkCapacity(state, feature) &&
           /^[a-f0-9]{64}$/.test(sourceHash)
       );

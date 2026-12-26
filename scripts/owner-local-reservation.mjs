@@ -25,9 +25,12 @@ export function continuationBudget({
   sha,
   feature,
   digest,
+  waitForReceipt,
   recorder
 }) {
-  requireSafe(service?.supabaseUrl === STAGING);
+  requireSafe(
+    service?.supabaseUrl === STAGING && typeof waitForReceipt === 'function'
+  );
   const verifyClaim = createExistingClaimVerifier({ serviceClient: service });
   let attempted = false,
     binding,
@@ -153,10 +156,15 @@ export function continuationBudget({
         ready &&
           !settled &&
           reservationId === reservation.id &&
-          recorder?.receipt?.outcome === 'terminal_receipt' &&
           Number.isSafeInteger(chargedMicros) &&
           chargedMicros > 0 &&
           chargedMicros <= TRIAL_CAP_MICROS
+      );
+      // Receipt callbacks queue async writes. Join the latest write before
+      // validating and sharing the recorder's cached settlement RPC.
+      await waitForReceipt();
+      requireSafe(
+        !settled && recorder?.receipt?.outcome === 'terminal_receipt'
       );
       settled = true;
       const saved = await recorder.settle({

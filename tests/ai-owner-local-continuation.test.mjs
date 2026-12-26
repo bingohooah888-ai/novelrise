@@ -18,7 +18,10 @@ import { catalog } from '../scripts/owner-trial-hub.mjs';
 import { ANALYTICS_PROJECT } from '../api/_lib/ai/isolated-text-delegation.js';
 
 import { continuationBudget } from '../scripts/owner-local-reservation.mjs';
-import { STAGING } from '../api/_lib/ai/prepublish-trial.js';
+import {
+  STAGING,
+  createTrialReceiptRecorder
+} from '../api/_lib/ai/prepublish-trial.js';
 import { TEXT_CARRIED_RESERVATION as carry } from '../api/_lib/ai/prepublish-trial-provider.js';
 
 const owner = { user: { id: 'owner' }, sessionId: 'session' };
@@ -196,11 +199,8 @@ test('one distinct operation per ordinal; historical grants and altered identiti
     )
   );
 });
-test('continuation checks durable reservation, claim, carry and stop without network', async () => {
-  const actor = '11111111-1111-4111-8111-111111111111';
-  const id = '22222222-2222-4222-8222-222222222222';
-  const identity = { ...owner, user: { id: actor } };
-  for (const fail of [
+test('continuation checks durable reservation, claim, carry and stop without network', () =>
+  checkReservations([
     'none',
     'closed',
     'stop',
@@ -210,7 +210,14 @@ test('continuation checks durable reservation, claim, carry and stop without net
     'permission',
     'lost',
     'expired-session'
-  ]) {
+  ]));
+test('continuation waits for delayed receipt and shares one settlement', () =>
+  checkReservations(['delayed']));
+async function checkReservations(failures) {
+  const actor = '11111111-1111-4111-8111-111111111111';
+  const id = '22222222-2222-4222-8222-222222222222';
+  const identity = { ...owner, user: { id: actor } };
+  for (const fail of failures) {
     const { grant, sha, source } = exampleGrant();
     const now = Date.now(),
       access = ownerWindow(actor, now / 1000 + 60);
@@ -289,14 +296,58 @@ test('continuation checks durable reservation, claim, carry and stop without net
         }
       }
     };
-    const recorder = {
-      receipt: null,
-      settle: async (args) => ({
-        data: args.p_reservation_id === id && args.p_charged_micros === 71148
-      })
-    };
+    const gate = Promise.withResolvers();
+    let pending = Promise.resolve();
+    let settlements = 0;
+    const recorder =
+      fail === 'delayed'
+        ? createTrialReceiptRecorder({
+            scope: {
+              actorId: actor,
+              operationId: id,
+              model: receipt.model,
+              maxOutputTokens: 4096,
+              inputMicrosPerMillion: 254100000,
+              outputMicrosPerMillion: 457380000,
+              capMicros: 250000000
+            },
+            serviceClient: {
+              from: () => ({
+                update() {
+                  return this;
+                },
+                eq() {
+                  return this;
+                },
+                select() {
+                  return this;
+                },
+                async maybeSingle() {
+                  await gate.promise;
+                  return { data: { id } };
+                }
+              }),
+              async rpc(name, args) {
+                assert.equal(name, 'novelight_ai_settle_usage');
+                assert.deepEqual(args, {
+                  p_reservation_id: id,
+                  p_charged_micros: 71148
+                });
+                settlements++;
+                return { data: true };
+              }
+            }
+          })
+        : {
+            receipt: null,
+            settle: async (args) => ({
+              data:
+                args.p_reservation_id === id && args.p_charged_micros === 71148
+            })
+          };
     const budget = continuationBudget({
       recorder,
+      waitForReceipt: () => pending,
       service,
       access,
       authorize: async () =>
@@ -329,12 +380,32 @@ test('continuation checks durable reservation, claim, carry and stop without net
     assert.equal(second.status, 'rejected');
     assert.equal(
       first.status,
-      fail === 'none' ? 'fulfilled' : 'rejected',
+      ['none', 'delayed'].includes(fail) ? 'fulfilled' : 'rejected',
       fail
     );
     const settle = () =>
       budget.settle({ reservationId: id, chargedMicros: 71148 });
-    await assert.rejects(settle());
+    if (fail === 'delayed') {
+      pending = recorder
+        .record({ outcome: 'headers_received', httpStatus: 200 })
+        .then(() =>
+          recorder.record({
+            ...receipt,
+            status: 'completed',
+            usage: { input_tokens: 100, output_tokens: 100 }
+          })
+        );
+      const outcomes = Promise.allSettled([settle(), settle()]);
+      await Promise.resolve();
+      assert.equal(settlements, 0);
+      gate.resolve();
+      await pending;
+      const [firstResult, duplicate] = await outcomes;
+      assert.equal(firstResult.status, 'fulfilled');
+      assert.equal(duplicate.status, 'rejected');
+      await assert.rejects(settle());
+      assert.equal(settlements, 1);
+    } else await assert.rejects(settle());
     if (fail === 'none') {
       assert.equal(first.value.reservationId, id);
       recorder.receipt = receipt;
@@ -353,7 +424,7 @@ test('continuation checks durable reservation, claim, carry and stop without net
     if (['lost', 'closed', 'stop'].includes(fail))
       assert.ok(!calls.includes('novelight_ai_claim_trial'));
   }
-});
+}
 
 test('local handoff pins only the latest checked source, session and synthetic snapshot', async () => {
   const access = ownerWindow('owner', 5, () => 2000);
