@@ -40,6 +40,9 @@ async function installAuthResilienceStubs(page, overrides = {}) {
               },
               signInWithPassword: async (payload) => {
                 calls.push({ type: 'signInWithPassword', payload });
+                if (state.signInHoldFirst && count('signInWithPassword') === 1) {
+                  await new Promise(resolve => window.__NOVELIGHT_RELEASE_SIGNIN__ = resolve);
+                }
                 await wait(state.authDelayMs);
                 if (count('signInWithPassword') <= (state.signInRejectTimes || 0)) {
                   throw new Error('temporary sign-in network failure');
@@ -164,6 +167,7 @@ test('login recovers after the auth promise rejects and permits a retry', async 
   await installAuthResilienceStubs(page, {
     authDelayMs: 120,
     signInRejectTimes: 1,
+    signInHoldFirst: true,
     signInError: 'invalid credentials'
   });
   const pageErrors = collectPageErrors(page);
@@ -173,6 +177,7 @@ test('login recovers after the auth promise rejects and permits a retry', async 
   await page.locator('#loginButton').click();
   await expect(page.locator('#loginButton')).toBeDisabled();
   await page.locator('#loginForm').evaluate((form) => form.requestSubmit());
+  await page.evaluate(() => globalThis.__NOVELIGHT_RELEASE_SIGNIN__());
 
   await expect(page.locator('#loginStatus')).toContainText('通信状態を確認');
   await expect(page.locator('#loginButton')).toBeEnabled();

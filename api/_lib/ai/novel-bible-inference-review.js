@@ -4,7 +4,7 @@
 // against authoritative server-side records before using the resulting data.
 import { createHash } from 'node:crypto';
 
-import { assertAiWorkAccess } from './context.js';
+import { assertAiWorkAccess, AiReviewError } from './context.js';
 
 const MAX_RESULT_BYTES = 16000;
 const MAX_EPISODE_BYTES = 1000000;
@@ -22,8 +22,8 @@ const KINDS = new Set([
 const FIELDS = new Set(['kind', 'key', 'summary', 'evidence']);
 const HASH = /^[a-f0-9]{64}$/;
 
-function invalid() {
-  throw new Error('AI_BIBLE_INFERENCE_INVALID');
+function invalid(code = 'AI_RESPONSE_SCHEMA') {
+  throw new AiReviewError(code, 'AI_BIBLE_INFERENCE_INVALID');
 }
 
 function positiveId(value) {
@@ -87,7 +87,7 @@ export function reviewNovelBibleInference({
   const actualHash = createHash('sha256')
     .update(JSON.stringify([episode.title, episode.content]))
     .digest('hex');
-  if (actualHash !== sourceHash) invalid();
+  if (actualHash !== sourceHash) invalid('AI_REVIEW_REQUEST_HASH');
 
   const confirmed = new Set();
   for (const fact of authorConfirmedFacts) {
@@ -99,7 +99,7 @@ export function reviewNovelBibleInference({
   try {
     output = JSON.parse(modelText);
   } catch {
-    invalid();
+    invalid('AI_RESPONSE_JSON');
   }
   exactFields(output, new Set(['suggestions']));
   if (
@@ -119,9 +119,9 @@ export function reviewNovelBibleInference({
     const evidence = boundedString(suggestion.evidence, 160);
     // The model cannot cite another chapter, invent a quote or submit
     // an unverified episode reference as evidence for this proposal.
-    if (!episode.content.includes(evidence)) invalid();
+    if (!episode.content.includes(evidence)) invalid('AI_RESPONSE_EVIDENCE');
     const identity = JSON.stringify([suggestion.kind, key]);
-    if (keys.has(identity)) invalid();
+    if (keys.has(identity)) invalid('AI_RESPONSE_DUPLICATE');
     keys.add(identity);
     candidates.push({
       factKind: suggestion.kind,

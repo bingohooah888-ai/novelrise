@@ -1176,7 +1176,21 @@ declare
   v_build jsonb;
   v_result jsonb;
   v_row public.novelight_contest_rank_rows%rowtype;
+  v_slot integer;
+  v_scheduled timestamptz;
+  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_start timestamptz;
 begin
+  if pg_catalog.current_database() <> 'novelight_migration_replay' then
+    raise exception 'Ranking time fixture requires the disposable CI replay DB';
+  end if;
+  -- Use the unchanged official slots, far from the wall clock so crossing a
+  -- release boundary during this block cannot change the expected result.
+  select slot,public.novelight_contest_rank_slot_at(slot)
+    into v_slot,v_scheduled from pg_catalog.generate_series(1,3) as slots(slot)
+   order by abs(extract(epoch from
+     (public.novelight_contest_rank_slot_at(slot)-v_now))) desc,slot limit 1;
+  v_start := least(v_now,v_scheduled)-interval '1 hour';
   if pg_catalog.has_function_privilege(
     'anon','public.novelight_contest_prepare_rank_snapshot(uuid,integer)',
     'EXECUTE'
@@ -1192,16 +1206,16 @@ begin
   if v_result->>'reason' <> 'ranking_unavailable' then
     raise exception 'Hidden contest exposed rankings: %',v_result;
   end if;
-  select public.novelight_contest_prepare_rank_snapshot(v_contest,1)
+  select public.novelight_contest_prepare_rank_snapshot(v_contest,v_slot)
     into v_result;
   if v_result->>'reason' <> 'contest_inactive' then
     raise exception 'Hidden contest allowed ranking preparation: %',v_result;
   end if;
 
   update public.novelight_contests
-     set entry_deadline_at=pg_catalog.clock_timestamp()-interval '2 hours',
-         starts_at=pg_catalog.clock_timestamp()-interval '1 hour',
-         ends_at='2026-12-31 15:00:00+00'::timestamptz,
+     set entry_deadline_at=v_start-interval '1 hour',
+         starts_at=v_start,
+         ends_at=greatest(v_now,v_scheduled)+interval '1 day',
          terms_version='ci-contest-v1',
          terms_url='https://novelight.jp/contest-terms',
          status='active',public_visible=true
@@ -1211,6 +1225,11 @@ begin
     from public.novelight_contest_entries e
     join public.novels n on n.id=e.novel_id
    where e.contest_id=v_contest and n.title='CONTEST_CI_ELIGIBLE_A';
+  -- These are transaction-local synthetic entries, not live reading history.
+  -- Keep entry < deadline < start <= read < cutoff < end on every run date.
+  update public.novelight_contest_entries
+     set entered_at=v_start-interval '2 hours'
+   where id=v_entry;
   insert into public.novelight_contest_readers (
     id,contest_id,kind,user_id
   ) values (
@@ -1225,7 +1244,7 @@ begin
       contest_id,reader_id,entry_id,episode_id_snapshot,
       qualified_at,status,rule_version,body_char_count
     ) values (
-      v_contest,v_reader,v_entry,v_ep,pg_catalog.clock_timestamp(),
+      v_contest,v_reader,v_entry,v_ep,v_scheduled-interval '30 minutes',
       'provisional','november-2026-points-v2',
       (select pg_catalog.char_length(coalesce(content,'')) from public.episodes where id=v_ep)
     );
@@ -1236,7 +1255,7 @@ begin
      set review_status='review_hold'
    where contest_id=v_contest and id<>v_reader
      and review_status in ('provisional','cleared');
-  select public.novelight_contest_prepare_rank_snapshot(v_contest,1)
+  select public.novelight_contest_prepare_rank_snapshot(v_contest,v_slot)
     into v_build;
   if v_build->>'ok' <> 'true' or
      (v_build->>'row_count')::integer < 1 then
@@ -1248,15 +1267,30 @@ begin
      or v_row.qualifying_readers <> 1 then
     raise exception 'Stage 08 ignored distinct ten episode points: %',v_row;
   end if;
-  select public.novelight_contest_prepare_rank_snapshot(v_contest,1)
+  select public.novelight_contest_prepare_rank_snapshot(v_contest,v_slot)
     into v_result;
   if v_result->>'already_prepared' <> 'true' then
     raise exception 'Stage 08 snapshot replay not idempotent: %',v_result;
   end if;
-  select public.novelight_contest_publish_rank_snapshot(v_contest,1)
+  -- Check draft secrecy while the fixture is active, independently of expiry.
+  -- The official public-opening date also remains enforced before slot one.
+  select public.novelight_public_contest_rankings(true) into v_result;
+  if v_result->>'reason' is distinct from (case
+       when pg_catalog.now() < public.novelight_contest_rank_slot_at(1)
+         then 'ranking_unavailable' else 'ranking_not_published' end) then
+    raise exception 'Active contest exposed a draft ranking: %',v_result;
+  end if;
+  -- Before the slot, exercise the unchanged early-publication refusal. After
+  -- it, end this disposable fixture now and exercise the same expiry refusal.
+  -- Never replace the RPC/clock/official dates or skip the deadline assertion.
+  if pg_catalog.clock_timestamp() >= v_scheduled then
+    update public.novelight_contests set ends_at=pg_catalog.clock_timestamp()
+     where id=v_contest;
+  end if;
+  select public.novelight_contest_publish_rank_snapshot(v_contest,v_slot)
     into v_result;
   if v_result->>'reason' <> 'outside_publish_window' then
-    raise exception 'Rankings could publish before scheduled noon: %',v_result;
+    raise exception 'Rankings could publish outside the approved window: %',v_result;
   end if;
   select public.novelight_public_contest_rankings(true) into v_result;
   if v_result->>'ok' = 'true' then
@@ -1483,7 +1517,14 @@ declare
   v_contest uuid;
   v_view jsonb;
   v_out jsonb;
+  v_slot integer;
+  v_now timestamptz := pg_catalog.clock_timestamp();
 begin
+  -- Keep the unconditional outside-prepare-window assertion deterministic,
+  -- including CI runs during one of the actual 15-minute release windows.
+  select slot into v_slot from pg_catalog.generate_series(1,3) as slots(slot)
+   order by abs(extract(epoch from
+     (public.novelight_contest_rank_slot_at(slot)-v_now))) desc,slot limit 1;
   if pg_catalog.has_function_privilege(
     'anon','public.novelight_contest_admin_rank_action(uuid,integer,uuid,text,uuid,text,text)',
     'EXECUTE'
@@ -1498,14 +1539,14 @@ begin
   end if;
   select id into v_contest from public.novelight_contests
    where contest_key='novelight-november-2026';
-  select public.novelight_contest_rank_release_preview(v_contest,1)
+  select public.novelight_contest_rank_release_preview(v_contest,v_slot)
     into v_view;
   if v_view->>'available' <> 'false'
      or v_view->>'ok' <> 'true' then
     raise exception 'Missing private draft was not empty: %',v_view;
   end if;
   select public.novelight_contest_admin_rank_action(
-    v_contest,1,'caf00000-0000-4000-8000-000000000099',
+    v_contest,v_slot,'caf00000-0000-4000-8000-000000000099',
     'prepare',null,null,
     'Operator check in disposable integration fixture only'
   ) into v_out;
@@ -1513,14 +1554,14 @@ begin
     raise exception 'Hidden contest permitted rank mutation: %',v_out;
   end if;
   select public.novelight_contest_admin_rank_action(
-    v_contest,1,'caf00000-0000-4000-8000-000000000099',
+    v_contest,v_slot,'caf00000-0000-4000-8000-000000000099',
     'publish',null,null,
     'Operator check in disposable integration fixture only'
   ) into v_out;
   if v_out->>'reason' <> 'missing_snapshot_proof' then
     raise exception 'Release request did not require version: %',v_out;
   end if;
-  select public.novelight_contest_auto_prepare_rank_slot(v_contest,1)
+  select public.novelight_contest_auto_prepare_rank_slot(v_contest,v_slot)
     into v_out;
   if v_out->>'reason' <> 'outside_prepare_window' then
     raise exception 'Future noon preparation ran today: %',v_out;
