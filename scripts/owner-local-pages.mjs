@@ -244,14 +244,25 @@ async function input(
 // admin readers, write handlers, redirects, analytics or third-party scripts.
 export function localPage(name) {
   ensure(pages.some((p) => p.screen === name) && name !== 'story-notes.html');
-  const html = read(name)
-    .toString('utf8')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<base\b[^>]*>|<meta[^>]*http-equiv[^>]*>/gi, '')
-    .replace(
-      /<\/body>/i,
-      '<script src="/assets/vendor/supabase-js-2.112.3.js"></script><script src="/local-owner.js"></script></body>'
-    );
+  // Accept only the repository templates' literal script delimiters.
+  // Reject unexpected markup. CSP independently permits only the two
+  // explicitly inserted external scripts on these read-only pages.
+  const [first, ...blocks] = read(name).toString('utf8').split('<script');
+  const template = [
+    first,
+    ...blocks.map((block) => {
+      const pair = block.split('</script>');
+      ensure(pair.length === 2 && /^[\s>]/.test(block));
+      return pair[1];
+    })
+  ].join(' ');
+  ensure(
+    !/<\/?script|<base\b|<meta[^>]*http-equiv|\snonce\s*=/i.test(template)
+  );
+  const html = template.replace(
+    /<\/body>/i,
+    '<script src="/assets/vendor/supabase-js-2.112.3.js"></script><script src="/local-owner.js"></script></body>'
+  );
   ensure(
     html.includes('data-novelight-ai-review-host') &&
       html.includes('/local-owner.js')
@@ -335,12 +346,17 @@ export async function serveOwnerPages(config) {
         res.end(JSON.stringify(data));
       };
       const nonce = randomUUID();
+      const isolated = pages.some(
+        (p) => p.href === req.url && p.href !== notes
+      );
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'none'; script-src 'self' 'nonce-" +
+        "default-src 'none'; script-src " +
+          (isolated ? '' : "'self' ") +
+          "'nonce-" +
           nonce +
           "'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' " +
           STAGING +
@@ -399,7 +415,15 @@ export async function serveOwnerPages(config) {
           const content = files.get(url.pathname);
           return res.end(
             type === 'text/html'
-              ? content.replaceAll('<script>', '<script nonce="' + nonce + '">')
+              ? isolated
+                ? content.replaceAll(
+                    '<script src="',
+                    '<script nonce="' + nonce + '" src="'
+                  )
+                : content.replaceAll(
+                    '<script>',
+                    '<script nonce="' + nonce + '">'
+                  )
               : content
           );
         }

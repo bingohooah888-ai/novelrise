@@ -314,8 +314,9 @@
         option.selected = p === page;
       }
       nav.onchange = () => {
-        if (config.pages.some((p) => p.href === nav.value))
-          w.location.assign(nav.value);
+        const next = config.pages[nav.selectedIndex];
+        if (next && /^\/[a-z-]+\.html(?:\?novel_id=7072)?$/.test(next.href))
+          w.location.assign(next.href);
       };
       if (page.screen !== 'story-notes.html') void connect(page, bar);
     }
