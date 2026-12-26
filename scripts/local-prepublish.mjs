@@ -165,6 +165,28 @@ async function run(lines) {
       Object.values(runtime.data).every((x) => x === false || x === 0)
   );
   const grant = await readScope();
+  if (process.argv[2] === '--local-pages') {
+    requireCheck(
+      action === 'local-pages' &&
+        grant === null &&
+        !email &&
+        !password &&
+        !Object.keys(env).some(
+          (k) =>
+            /^(OPENAI_|NOVELIGHT_AI_|NOVELIGHT_LOCAL_|NOVELIGHT_OWNER_)/.test(
+              k
+            ) && env[k]
+        )
+    );
+    const { serveOwnerPages } = await import('./owner-local-pages.mjs');
+    return serveOwnerPages({
+      service,
+      pub,
+      options,
+      ownerMatches,
+      ownerIdMatches
+    });
+  }
   if (hub) requireCheck(grant === null);
   if (action === 'status' && !grant) return { status: 'closed' };
   const execute = action === 'execute';

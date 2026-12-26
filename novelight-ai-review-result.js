@@ -1277,11 +1277,16 @@
   // The browser bootstrap already validates the preview configuration.
   // Do not add a data route, send a selection, accept a candidate, or
   // enable AI. The existing server APIs remain the authorization boundary.
+  function localNotes(location) {
+    return location?.protocol === 'http:' && location.hostname === '127.0.0.1' &&
+      location.port && location.pathname === '/story-notes.html';
+  }
+
   function stagingInputHost(document, client, page) {
     const location = document?.defaultView?.location;
     if ((!Object.hasOwn(stagingFeatures, page) && !stagingAuthorPages.has(page) && !stagingReaderPages.has(page)) ||
-        location?.protocol !== 'https:' ||
-        !location.hostname.endsWith('.vercel.app') ||
+        (!localNotes(location) && (location?.protocol !== 'https:' ||
+          !location.hostname.endsWith('.vercel.app'))) ||
         location.hostname === 'novelrise.vercel.app' ||
         location.pathname.split('/').pop() !== page ||
         !/^https:\/\/[a-z]{20}\.supabase\.co$/.test(client?.supabaseUrl || '') ||
@@ -1396,7 +1401,9 @@
       facts.isolatedText?.accountingUrl === 'https://wmlzjgvxgoyrovdhbqbg.supabase.co' &&
       facts.isolatedText?.sourceActorAuthority === 'source-auth' &&
       facts.isolatedText?.financialActorAuthority === 'accounting-auth-and-owner-scope';
-    if (facts.vercelEnv !== 'preview' ||
+    const local = localNotes(win.location);
+    if ((local ? (!normal || facts.runtime !== 'owner-loopback' || facts.operatorInput !== true ||
+          facts.aiTextExecutionEnabled !== false) : facts.vercelEnv !== 'preview') ||
         facts.supabase?.url !== host?.sourceUrl || (!normal && !isolated)) {
       throw new Error('unavailable');
     }
@@ -1426,6 +1433,10 @@
         !Number.isSafeInteger(access.expiresAt) || remaining <= 0 || remaining > 3600000 ||
         after?.error || !host.matchesSession(after?.data?.session) || !host.current()) {
       throw new Error('unavailable');
+    }
+    if (localNotes(win.location)) {
+      if (!Number.isSafeInteger(access.remainingNanoUsd) || access.remainingNanoUsd < 0) throw new Error('unavailable');
+      host.localBalance = (access.remainingNanoUsd / 1e9).toFixed(9);
     }
     const timer = win.setTimeout(host.dispose, remaining);
     host.cleanups.push(() => win.clearTimeout(timer));
@@ -2082,7 +2093,9 @@
       await verifyOperatorPanel(root, client, host, session);
       const doc = root.ownerDocument;
       const heading = doc.createElement('h2');
-      heading.textContent = 'Staging限定・作者AI入力確認（実行停止中）';
+      heading.textContent = host.localBalance
+        ? '本人限定・入力確認のみ　残予算 $' + host.localBalance + '（実行停止中）'
+        : 'Staging限定・作者AI入力確認（実行停止中）';
       const notice = doc.createElement('p');
       notice.textContent = '本人の作品・話・対象コメントの選択肢だけを確認します。AI実行・送信はできません。';
       const open = doc.createElement('button');
