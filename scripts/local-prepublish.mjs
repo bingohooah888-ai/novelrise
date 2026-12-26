@@ -90,7 +90,9 @@ async function run(lines) {
   );
   if (process.argv[2] === '--text') return { text: TRIAL_TEXT };
   const textHost = process.argv[2] === '--owner-text';
-  const hub = process.argv[2] === '--owner-input' || textHost || !!lines;
+  const deferred = !!lines && process.argv[2] === '--owner-continuation';
+  const hub =
+    process.argv[2] === '--owner-input' || textHost || (!!lines && !deferred);
   if (lines)
     requireCheck(env.NOVELIGHT_LOCAL_OWNER_TEXT === 'approved-session');
   if (textHost)
@@ -172,12 +174,40 @@ async function run(lines) {
         grant === null &&
         !email &&
         !password &&
-        typeof continuationKey === 'string' &&
-        /^sk-proj-[A-Za-z0-9_-]+$/.test(continuationKey)
+        (deferred
+          ? !continuationKey
+          : typeof continuationKey === 'string' &&
+            /^sk-proj-[A-Za-z0-9_-]+$/.test(continuationKey))
     );
     const { sessionSha } = await import('./owner-trial-text.mjs');
     const imageOnly = env.NOVELIGHT_LOCAL_EVIDENCE === 'local-image-one-shot';
-    requireCheck(/^[a-f0-9]{40}$/.test(sessionSha(imageOnly)));
+    const sha = sessionSha(imageOnly);
+    requireCheck(/^[a-f0-9]{40}$/.test(sha) && (!imageOnly || !deferred));
+    const { textWindow, verifyTextKey } =
+      await import('./owner-local-window.mjs');
+    let secret = continuationKey;
+    const textRun = imageOnly
+      ? undefined
+      : textWindow({
+          sha,
+          verifyKey: () => verifyTextKey(secret),
+          scoped: (grant) =>
+            createClient(STAGING, srv, {
+              ...options,
+              global: {
+                ...options.global,
+                headers: { 'x-novelight-window': JSON.stringify(grant) }
+              }
+            })
+        });
+    if (deferred)
+      void lines
+        .next()
+        .then((record) => {
+          if (!record.done && /^sk-proj-[A-Za-z0-9_-]{20,}$/.test(record.value))
+            secret = record.value;
+        })
+        .catch(() => {});
     const { serveOwnerPages } = await import('./owner-local-pages.mjs');
     return serveOwnerPages({
       service,
@@ -185,7 +215,10 @@ async function run(lines) {
       options,
       ownerMatches,
       ownerIdMatches,
-      continuationKey,
+      get continuationKey() {
+        return secret;
+      },
+      textRun,
       imageOnly
     });
   }
@@ -517,7 +550,9 @@ async function run(lines) {
   }
 }
 const input =
-  process.argv[2] === '--owner-session'
+  process.argv[2] === '--owner-session' ||
+  (process.argv[2] === '--owner-continuation' &&
+    process.argv[3] === '--text-window')
     ? createInterface({
         input: process.stdin,
         terminal: false,

@@ -61,6 +61,11 @@ begin
     else ceil(charged_micros::numeric*1000/231) end),0) into prior_count,spent
  from public.novelight_ai_usage_requests where created_at>cutoff and status='settled';
  return coalesce(s->>'actor_id'=p_actor_id::text and s->>'feature_key'=p_feature_key
+ and p_feature_key<>'art-generation'
+ and (s->>'slot')::int between 1 and 3
+ and (s->>'slot')::int=(select count(*)+1 from public.novelight_ai_usage_requests where created_at>cutoff and status='settled')
+ and (s->>'started_at')::timestamptz <= (s->>'issued_at')::timestamptz
+ and (s->>'expires_at')::timestamptz <= (s->>'started_at')::timestamptz + interval '60 minutes'
  and (s->>'ordinal')::bigint=prior_count+1 and spent>=0
  and (s->>'prior_nano_usd')::bigint=671514578+spent
  and (s->>'remaining_nano_usd')::bigint=824468322-spent
@@ -112,8 +117,30 @@ end $function$
 create temp table local_ledger (like public.novelight_ai_usage_requests including defaults) on commit drop;
 insert into pg_temp.local_ledger select * from public.novelight_ai_usage_requests;
 grant select,insert,update on pg_temp.local_ledger to service_role;
-create function pg_temp.sim_scope() returns jsonb language sql as $$select current_setting('test.owner_scope')::jsonb$$;
+
 create function pg_temp.sim_session(uuid,uuid) returns boolean language sql as $$select $1='44444444-4444-4444-8444-444444444444'::uuid$$;
+create or replace function pg_temp.sim_scope() returns jsonb
+language plpgsql set search_path to '' as $scope$
+declare g jsonb; stamp timestamptz;
+begin
+ if current_user<>'service_role' then return null; end if;
+ g:=(current_setting('request.headers',true)::jsonb->>'x-novelight-window')::jsonb;
+ if (g->>'sha'=repeat('b',40)
+ and encode(sha256(convert_to(g->>'batch_id','UTF8')),'hex')=encode(sha256(convert_to('mock-run','UTF8')),'hex')
+ and encode(sha256(convert_to(g->>'session_id','UTF8')),'hex')=encode(sha256(convert_to('44444444-4444-4444-8444-444444444444','UTF8')),'hex')
+ and encode(sha256(convert_to(g->>'actor_id','UTF8')),'hex')='d67f8174e98f0df7e13e2341d3a40e24bd782f65acff77ae25f73686f960dccd'
+ and pg_temp.sim_session((g->>'session_id')::uuid,(g->>'actor_id')::uuid)) is not true then return null; end if;
+ if g->>'target'='owner-text-ready' and clock_timestamp() < now()+interval '5 minutes' then return g; end if;
+ stamp:=(g->>'started_at')::timestamptz;
+ if g->>'target'='local-owner-continuation-v1' and g->>'feature_key'<>'art-generation'
+ and stamp between now()-interval '1 minute' and now()+interval '5 minutes'
+ and clock_timestamp()>=stamp and clock_timestamp()<stamp+interval '60 minutes'
+ and (g->>'expires_at')::timestamptz<=stamp+interval '60 minutes'
+ and (g->>'expires_at')::timestamptz>clock_timestamp()
+ and (g->>'slot')::int between 1 and 3 then return g; end if;
+ return null;
+exception when others then return null;
+end $scope$;
 do $copies$
 declare f record;
 begin
@@ -125,6 +152,7 @@ end $copies$;
 set local role service_role;
 do $proof$
 declare
+ i int;
  actor uuid;
  op uuid:=gen_random_uuid();
  req text;
@@ -141,18 +169,31 @@ begin
  'cap_micros',250000000,'prior_nano_usd',671514578,'remaining_nano_usd',824468322,
  'issued_at',now(),'usage_checked_at',now(),'expires_at',now()+interval '5 minutes');
  if public.novelight_ai_trial_allowed(actor,feat,7072,req,250000000) is not false then raise exception 'real scope must deny'; end if;
- perform set_config('test.owner_scope',(g||'{"ordinal":2}')::text,true);
+ g:=g||jsonb_build_object('batch_id','mock-run','slot',1,'started_at',now());
+ perform set_config('request.headers',jsonb_build_object('x-novelight-window',(g||'{"ordinal":2}')::text)::text,true);
  if pg_temp.sim_allowed(actor,feat,7072,req,250000000) then raise exception 'wrong ordinal';end if;
- perform set_config('test.owner_scope',g::text,true);
+ for i in 1..4 loop
+ op:=gen_random_uuid();
+ req:=encode(sha256(convert_to('{"actorId":"'||actor::text||'","operationId":"'||op::text||'"}','UTF8')),'hex');
+ g:=g||jsonb_build_object('ordinal',i,'slot',i,'operation_id',op,'request_hash',req,'remaining_nano_usd',824468322-308000*(i-1),'prior_nano_usd',671514578+308000*(i-1));
+ perform set_config('request.headers',jsonb_build_object('x-novelight-window',g::text)::text,true);
  rid:=pg_temp.sim_reserve(actor,feat,7072,250000000,req);
+ if i=4 then
+   if rid is not null then raise exception 'fourth admitted';end if;
+   exit;
+ end if;
  if rid is null then raise exception 'synthetic reserve denied'; end if;
  if pg_temp.sim_reserve(actor,feat,7072,250000000,req) is not null then raise exception 'duplicate reserve';end if;
- perform set_config('test.owner_scope','{}',true);
+ perform set_config('request.headers','{}',true);
  if pg_temp.sim_claim(rid,actor,feat,7072,req) then raise exception 'stop failed'; end if;
- perform set_config('test.owner_scope',g::text,true);
+ perform set_config('request.headers',jsonb_build_object('x-novelight-window',g::text)::text,true);
  if pg_temp.sim_claim(rid,actor,feat,7072,req) is not true then raise exception 'synthetic claim denied'; end if;
  if pg_temp.sim_claim(rid,actor,feat,7072,req) then raise exception 'duplicate claim'; end if;
+ update pg_temp.local_ledger set status='settled',charged_micros=71148,settled_at=now(),
+ trial_receipt=jsonb_build_object('responseId','resp_sim_'||i,'outcome','terminal_receipt','model','gpt-5.6-luna','serviceTier','default','inputTokens',100,'outputTokens',100)
+ where id=rid;
+ end loop;
 end $proof$;
 reset role;
-select true as stopped, true as simulated_claim, true as replay_denied;
+select true as stopped, 3 as same_feature_distinct, true as fourth_denied, true as replay_denied;
 rollback;

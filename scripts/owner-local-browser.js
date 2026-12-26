@@ -21,10 +21,11 @@
     !/^sb_publishable_[\w-]+$/.test(config.supabasePublishableKey) ||
     !Number.isSafeInteger(end) ||
     end <= Date.now() ||
-    end > Date.now() + 1800000
+    end > Date.now() + (config.textWindow && config.started ? 3600000 : 1800000)
   )
     deny();
-  const storageKey = 'novelight-local-owner-' + config.expiresAt;
+  const storageKey =
+    'novelight-local-owner-' + (config.storageId ?? config.expiresAt);
   const client = make(staging, config.supabasePublishableKey, {
     auth: {
       storage: w.sessionStorage,
@@ -151,11 +152,13 @@
     parent.appendChild(node);
     return node;
   };
+  let counter;
   let currentPanel,
     sending = false;
   function offer(value, label, consent) {
     if (closed || sending || !value.mayRequest || config.continuation !== true)
       return;
+    if (config.textWindow && (!config.started || config.attempts >= 3)) return;
     currentPanel?.remove();
     const panel = el('section', '', doc.body);
     currentPanel = panel;
@@ -204,6 +207,10 @@
           result.remainingNanoUsd >= 824468322
         )
           deny();
+        if (config.textWindow) {
+          config.attempts = result.attempts;
+          counter.textContent = '　精算済み ' + result.attempts + '/3　';
+        }
         output.textContent =
           '精算後の残予算 $' +
           (result.remainingNanoUsd / 1e9).toFixed(9) +
@@ -350,14 +357,48 @@
     bar.style.cssText =
       'position:sticky;top:0;z-index:99999;padding:10px;background:#103951;color:white;text-align:center;font:14px sans-serif';
     bar.textContent =
-      (config.continuation
-        ? 'NOVELIGHT ローカル・本人限定　有料実行は個別承認制　'
-        : 'NOVELIGHT　ローカル・Staging本人限定　読み取り専用・AI実行停止中　') +
+      (config.textWindow && !config.started
+        ? 'NOVELIGHT 本人限定・準備中（利用時間未開始）　準備期限 '
+        : config.continuation
+          ? 'NOVELIGHT ローカル・本人限定　有料実行は個別承認制　'
+          : 'NOVELIGHT　ローカル・Staging本人限定　読み取り専用・AI実行停止中　') +
       new Date(end).toLocaleTimeString('ja-JP') +
       ' まで　';
     const page = config.pages.find(
       (p) => p.href === w.location.pathname + w.location.search
     );
+    if (page && config.textWindow) {
+      if (!config.started) {
+        const start = el(
+          'button',
+          '本人試験を開始（最大60分・テキスト3回）',
+          bar
+        );
+        start.type = 'button';
+        const note = el('span', '　開始だけでは生成しません。', bar);
+        start.onclick = async (e) => {
+          if (
+            !e.isTrusted ||
+            start.disabled ||
+            closed ||
+            !w.confirm(
+              '本人限定の利用時間を開始します。開始後の延長はできません。生成には毎回確認が必要です。'
+            )
+          )
+            return;
+          start.disabled = true;
+          try {
+            const result = await ask({ action: 'start-text' });
+            if (result.started !== true) deny();
+            w.location.reload();
+          } catch {
+            note.textContent =
+              '　開始状態を確認できません。再送せず、画面を更新してください。';
+          }
+        };
+      } else
+        counter = el('span', '　精算済み ' + config.attempts + '/3　', bar);
+    }
     if (page) {
       w.document.querySelectorAll('button').forEach((button) => {
         if (

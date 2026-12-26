@@ -24,6 +24,63 @@ function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password)
     $payload=@{pub=$pub;srv=$srv;action=$action;email=$email;password=$password}
     if($OwnerContinuation){
       if($action -cne 'owner-continuation' -or $LocalPages -or $CheckOnly -or $OwnerSession -or $Hub -or $OwnerText -or $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY -or $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-session'){throw 'Owner continuation unavailable'}
+      if(!$env:NOVELIGHT_LOCAL_EVIDENCE){
+        # Text window. No secrets in argv, files, the browser, or app logs.
+        $info=[Diagnostics.ProcessStartInfo]::new((Get-Command node.exe).Source)
+        $info.UseShellExecute=$false
+        $info.CreateNoWindow=$true
+        $info.RedirectStandardInput=$true
+        $info.RedirectStandardOutput=$true
+        $info.StandardInputEncoding=[Text.UTF8Encoding]::new($false)
+        foreach($arg in @($runner,'--owner-continuation','--text-window')){$info.ArgumentList.Add($arg)}
+        $child=[Diagnostics.Process]::Start($info)
+        try {
+          $child.StandardInput.WriteLine(($payload|ConvertTo-Json -Compress))
+          $sent=$false
+          while($null -ne ($line=$child.StandardOutput.ReadLine())){
+            $eventData=$line|ConvertFrom-Json
+            Write-Output $line
+            if(!$eventData.authenticated -or $sent){continue}
+            Add-Type -AssemblyName System.Windows.Forms
+            $form=[Windows.Forms.Form]::new()
+            $form.Text='NOVELIGHT | Staging 本人限定・テキスト'
+            $form.ClientSize=[Drawing.Size]::new(540,154)
+            $form.StartPosition='CenterScreen'
+            $form.Topmost=$true
+            $label=[Windows.Forms.Label]::new()
+            $label.SetBounds(18,16,504,40)
+            $label.Text='一時キー（非表示）　本人専用の制限付きキー1件のみ。格納では利用時間も生成も開始しません。'
+            $secret=[Windows.Forms.TextBox]::new()
+            $secret.UseSystemPasswordChar=$true
+            $secret.SetBounds(18,62,504,26)
+            $ok=[Windows.Forms.Button]::new()
+            $ok.Text='このプロセスに格納'
+            $ok.SetBounds(322,102,200,36)
+            $ok.DialogResult='OK'
+            $form.Controls.AddRange(@($label,$secret,$ok))
+            $watch=[Windows.Forms.Timer]::new()
+            $watch.Interval=1000
+            $watch.Add_Tick({if($child.HasExited){$form.Close()}})
+            try {
+              $watch.Start()
+              if($form.ShowDialog() -ne 'OK' -or !$secret.UseSystemPasswordChar -or $secret.Text -cnotmatch '^sk-proj-[A-Za-z0-9_-]{20,}$'){throw 'Key entry cancelled'}
+              $child.StandardInput.WriteLine($secret.Text)
+              $sent=$true
+            }finally{
+              $watch.Dispose()
+              $secret.Clear()
+              $form.Dispose()
+            }
+          }
+          $child.WaitForExit()
+          if($child.ExitCode){throw 'Window stopped'}
+        }finally{
+          $child.StandardInput.Close()
+          if(!$child.HasExited){$child.Kill()}
+          $child.Dispose()
+        }
+        return
+      }
       $hidden=Read-Host 'Staging only - separately approved temporary key' -AsSecureString
       try {
         $payload.continuationKey=[Net.NetworkCredential]::new('', $hidden).Password

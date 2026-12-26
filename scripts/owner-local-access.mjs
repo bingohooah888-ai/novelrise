@@ -84,6 +84,8 @@ export function resolveLocalInput(body) {
 // One local process binds to exactly one verified Auth session. A new launch
 // starts a new read-only window; previous one-shot receipts never grant access.
 export function ownerWindow(actor, expiresAt, now = Date.now) {
+  const until = () =>
+    typeof expiresAt === 'function' ? expiresAt() : expiresAt;
   const consumed = new Set();
   let session,
     pending,
@@ -93,7 +95,7 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
   const verify = (identity, state) => {
     guard(
       !stopped &&
-        now() < expiresAt * 1000 &&
+        now() < until() * 1000 &&
         identity.user.id === actor &&
         identity.sessionId &&
         (!session || session === identity.sessionId) &&
@@ -113,7 +115,7 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
       stopped = true;
       pending = undefined;
     },
-    active: () => !stopped && now() < expiresAt * 1000,
+    active: () => !stopped && now() < until() * 1000,
     prepared(identity, state, key, digest) {
       verify(identity, state);
       guard(

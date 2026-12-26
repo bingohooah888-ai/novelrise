@@ -1,7 +1,7 @@
 // Loopback only. No provider, trial grant, write proxy or general file server.
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createClient } from '@supabase/supabase-js';
 import { STAGING } from '../api/_lib/ai/prepublish-trial.js';
@@ -140,6 +140,7 @@ async function input(
     options,
     ownerMatches,
     windowAccess,
+    textRun,
     continuationKey,
     imageOnly
   },
@@ -150,6 +151,9 @@ async function input(
   expiresAt,
   signal
 ) {
+  const at = Date.now(),
+    tick = performance.now();
+  const start = isDeepStrictEqual(body, { action: 'start-text' });
   const access = isDeepStrictEqual(body, { action: 'operator-access' });
   const listing =
     body?.action === 'page-inputs' &&
@@ -162,7 +166,7 @@ async function input(
       continuationKey && imageOnly === (body.featureKey === 'art-generation')
     );
   const request =
-    access || listing || stop || paid
+    start || access || listing || stop || paid
       ? null
       : allowedInput(body)
         ? body
@@ -202,7 +206,7 @@ async function input(
         })?.active &&
         active()
     );
-    return { user, sessionId: claims.session_id };
+    return { user, sessionId: claims.session_id, exp: claims.exp };
   };
   if (stop) {
     windowAccess.stop(await authorize());
@@ -212,13 +216,27 @@ async function input(
   if (paid) {
     const { executeLocal } = await import('./owner-local-execute.mjs');
     try {
-      return await executeLocal({
+      if (textRun) {
+        ensure(textRun.active());
+        const first = await authorize();
+        const state = await balance(service, actor);
+        windowAccess.prepared(first, state, body.featureKey, body.sourceHash);
+        const operation = await textRun.operation(
+          first,
+          state,
+          body.featureKey,
+          body.sourceHash
+        );
+        service = operation.service;
+      }
+      const result = await executeLocal({
         host: {
           actor,
           client,
           nonce,
           authorize,
-          active: () => active() && windowAccess.active(),
+          active: () =>
+            active() && windowAccess.active() && (!textRun || textRun.active()),
           sessionActive: async () => {
             await authorize();
             return true;
@@ -231,6 +249,7 @@ async function input(
         key: continuationKey,
         signal
       });
+      return { ...result, attempts: textRun?.attempts };
     } catch (error) {
       windowAccess.halt();
       throw error;
@@ -248,6 +267,20 @@ async function input(
   ensure(ctx.plan.enabled === false && !ctx.plan.alternatives.length);
   windowAccess.verify(ctx.first, ctx.state);
 
+  if (start) {
+    ensure(
+      textRun &&
+        continuationKey &&
+        !textRun.end &&
+        ctx.first.exp * 1000 > at + 90000
+    );
+    await ctx.check();
+    await textRun.start(ctx.first, ctx.state, at, tick);
+    await ctx.check();
+    ensure(active() && windowAccess.active());
+    console.log(JSON.stringify({ started: true, until: textRun.end }));
+    return { aiEnabled: false, started: true };
+  }
   if (listing) {
     await ctx.check();
     windowAccess.verify(ctx.first, ctx.state);
@@ -263,6 +296,15 @@ async function input(
   }
   if (access) {
     await ctx.check();
+    if (textRun)
+      console.log(
+        JSON.stringify({
+          authenticated: true,
+          sessionPin: createHash('sha256')
+            .update(ctx.first.sessionId)
+            .digest('hex')
+        })
+      );
     return {
       operatorInput: true,
       aiEnabled: false,
@@ -278,6 +320,7 @@ async function input(
   );
   const mayRequest = Boolean(
     continuationKey &&
+    (!textRun || (textRun.active() && textRun.attempts < 3)) &&
     imageOnly === (request.featureKey === 'art-generation') &&
     checkCapacity(ctx.state, request.featureKey)
   );
@@ -392,8 +435,22 @@ export async function serveOwnerPages(config) {
   const actor = draft.data.user_id;
   await balance(service, actor);
   const files = assets();
-  const expiresAt = Math.floor(Date.now() / 1000) + 1800;
-  const windowAccess = ownerWindow(actor, expiresAt);
+  const preparation = Math.floor(Date.now() / 1000) + 1800;
+  const { textRun } = config;
+  const until = () =>
+    textRun?.end ? Math.floor(textRun.end / 1000) : preparation;
+  const windowAccess = ownerWindow(actor, until);
+  let timer;
+  const armTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => {
+        windowAccess.halt();
+        server.close();
+      },
+      Math.max(0, until() * 1000 - Date.now())
+    );
+  };
   let origin,
     busy = false;
   const server = createServer(
@@ -403,6 +460,7 @@ export async function serveOwnerPages(config) {
         res.writeHead(code, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(data));
       };
+      const expiresAt = until();
       const nonce = randomUUID();
       const isolated = pages.some(
         (p) => p.href === req.url && p.href !== notes
@@ -450,7 +508,11 @@ export async function serveOwnerPages(config) {
               supabaseUrl: STAGING,
               supabasePublishableKey: pub,
               pages,
-              continuation: !!config.continuationKey,
+              continuation: !!config.continuationKey || !!textRun,
+              storageId: preparation,
+              textWindow: !!textRun,
+              started: !!textRun?.end,
+              attempts: textRun?.attempts,
               expiresAt
             });
           if (!files.has(url.pathname)) return send(404);
@@ -530,6 +592,7 @@ export async function serveOwnerPages(config) {
             ])
           );
           ensure(active() && (stop || windowAccess.active()));
+          if (output.started) armTimer();
           send(200, output);
           if (stop || !windowAccess.active()) server.close();
         } finally {
@@ -551,18 +614,16 @@ export async function serveOwnerPages(config) {
   console.log(
     JSON.stringify({
       origin,
-      expiresAt,
-      mode: config.continuationKey ? 'separate-approval-required' : 'input-only'
+      expiresAt: preparation,
+      runPin: textRun?.pin,
+      mode:
+        config.continuationKey || textRun
+          ? 'separate-approval-required'
+          : 'input-only'
     })
   );
   await new Promise((resolve) => {
-    const timer = setTimeout(
-      () => {
-        windowAccess.halt();
-        server.close();
-      },
-      Math.max(0, expiresAt * 1000 - Date.now())
-    );
+    armTimer();
     server.once('close', () => {
       clearTimeout(timer);
       resolve();
