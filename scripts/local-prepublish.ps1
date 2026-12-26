@@ -1,5 +1,5 @@
 #requires -Version 7.2
-param([switch]$CheckOnly,[switch]$Hub,[switch]$OwnerText,[switch]$OwnerSession,[switch]$LocalPages)
+param([switch]$CheckOnly,[switch]$Hub,[switch]$OwnerText,[switch]$OwnerSession,[switch]$LocalPages,[switch]$OwnerContinuation)
 $ErrorActionPreference='Stop'
 if($OwnerSession -and ($Hub -or $OwnerText -or $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY -or (!$CheckOnly -and $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-session'))){throw 'Owner session unavailable'}
 if($OwnerText -and ($Hub -or $CheckOnly -or $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-once' -or !$env:NOVELIGHT_OWNER_OPERATION -or !$env:NOVELIGHT_OWNER_FEATURE -or !$env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY)){throw 'Owner trial unavailable'}
@@ -22,6 +22,19 @@ function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password)
     $srv=($keys|Where-Object {$_.type -eq 'secret' -and $_.name -eq 'default'}).api_key
     $OutputEncoding=[Text.UTF8Encoding]::new($false)
     $payload=@{pub=$pub;srv=$srv;action=$action;email=$email;password=$password}
+    if($OwnerContinuation){
+      if($action -cne 'owner-continuation' -or $LocalPages -or $CheckOnly -or $OwnerSession -or $Hub -or $OwnerText -or $env:NOVELIGHT_AI_PREPUBLISH_TRIAL_KEY -or $env:NOVELIGHT_LOCAL_OWNER_TEXT -cne 'approved-session'){throw 'Owner continuation unavailable'}
+      $hidden=Read-Host 'Staging only - separately approved temporary key' -AsSecureString
+      try {
+        $payload.continuationKey=[Net.NetworkCredential]::new('', $hidden).Password
+        $payload | ConvertTo-Json -Compress | node $runner --owner-continuation
+        if($LASTEXITCODE){throw 'Continuation stopped'}
+      } finally {
+        $payload.continuationKey=$null
+        $hidden.Dispose()
+      }
+      return
+    }
     if($LocalPages){
       if($action -cne 'local-pages' -or $OwnerSession -or $Hub -or $OwnerText -or $temporary){throw 'Input only'}
       $payload | ConvertTo-Json -Compress | node $runner --local-pages
@@ -47,6 +60,7 @@ function Invoke-NovelightTrial([string]$action,[string]$email,[string]$password)
     return ($output|ConvertFrom-Json)
   } catch {throw 'Staging check failed'}
 }
+if($OwnerContinuation){Invoke-NovelightTrial 'owner-continuation' '' '';return}
 if($LocalPages){Invoke-NovelightTrial 'local-pages' '' '';return}
 Add-Type -AssemblyName System.Windows.Forms
 [Windows.Forms.Application]::EnableVisualStyles()

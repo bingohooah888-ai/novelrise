@@ -15,6 +15,12 @@ import {
 import { operationHash } from '../api/_lib/ai/prepublish-trial-provider.js';
 import { catalog } from '../scripts/owner-trial-hub.mjs';
 
+import { ANALYTICS_PROJECT } from '../api/_lib/ai/isolated-text-delegation.js';
+
+import { continuationBudget } from '../scripts/owner-local-reservation.mjs';
+import { STAGING } from '../api/_lib/ai/prepublish-trial.js';
+import { TEXT_CARRIED_RESERVATION as carry } from '../api/_lib/ai/prepublish-trial-provider.js';
+
 const owner = { user: { id: 'owner' }, sessionId: 'session' };
 const base = {
   prior: 671514578,
@@ -115,7 +121,7 @@ test('reconcile only incremental receipts and block unknown, reused or underchar
     false
   );
 });
-test('one distinct operation per ordinal; historical grants and altered identities fail closed', async () => {
+function exampleGrant() {
   const sha = '1'.repeat(40),
     source = '2'.repeat(64),
     op = '33333333-3333-4333-8333-333333333333';
@@ -132,6 +138,7 @@ test('one distinct operation per ordinal; historical grants and altered identiti
     ordinal: 1,
     model: 'gpt-5.6-luna',
     synthetic_only: false,
+    provider_project_id: ANALYTICS_PROJECT,
     provider_prerequisites_verified: true,
     usage_checked_at: new Date(900).toISOString(),
     issued_at: new Date(1000).toISOString(),
@@ -141,6 +148,10 @@ test('one distinct operation per ordinal; historical grants and altered identiti
     cap_micros: 250000000,
     request_hash: operationHash('owner', op)
   };
+  return { grant, sha, source };
+}
+test('one distinct operation per ordinal; historical grants and altered identities fail closed', async () => {
+  const { grant, sha, source } = exampleGrant();
   const check = (patch = {}, ledger = state()) =>
     checkContinuation(
       { ...grant, ...patch },
@@ -155,6 +166,7 @@ test('one distinct operation per ordinal; historical grants and altered identiti
   for (const patch of [
     { target: 'local-owner-text-v1' },
     { session_id: 'other' },
+    { provider_project_id: 'other' },
     { ordinal: 2 },
     { remaining_nano_usd: 1 },
     { source_hash: 'different' },
@@ -183,4 +195,221 @@ test('one distinct operation per ordinal; historical grants and altered identiti
       spent
     )
   );
+});
+test('continuation checks durable reservation, claim, carry and stop without network', async () => {
+  const actor = '11111111-1111-4111-8111-111111111111';
+  const id = '22222222-2222-4222-8222-222222222222';
+  const identity = { ...owner, user: { id: actor } };
+  for (const fail of [
+    'none',
+    'closed',
+    'stop',
+    'claim',
+    'extra',
+    'carry',
+    'permission',
+    'lost',
+    'expired-session'
+  ]) {
+    const { grant, sha, source } = exampleGrant();
+    const now = Date.now(),
+      access = ownerWindow(actor, now / 1000 + 60);
+    const digest = await access.prepare(
+      identity,
+      state(),
+      { featureKey: key },
+      async () => ({ requestHash: source })
+    );
+    Object.assign(grant, {
+      actor_id: actor,
+      source_hash: digest,
+      request_hash: operationHash(actor, grant.operation_id),
+      issued_at: new Date(now).toISOString(),
+      expires_at: new Date(now + 60000).toISOString(),
+      usage_checked_at: new Date(now).toISOString()
+    });
+    const reserved = {
+      id,
+      actor_id: actor,
+      feature_key: key,
+      request_hash: grant.request_hash,
+      work_id: 7072,
+      dispatch_claimed: true,
+      status: 'reserved',
+      charged_micros: 0,
+      ceiling_micros: 250000000
+    };
+    const old = {
+      ...reserved,
+      id: carry.id,
+      actor_id: carry.actorId,
+      work_id: carry.workId,
+      feature_key: carry.featureKey,
+      request_hash: carry.requestHash,
+      charged_micros: fail === 'carry' ? 1 : 0
+    };
+    const calls = [];
+    const service = {
+      supabaseUrl: STAGING,
+      from: () => ({
+        select() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        limit() {
+          return this;
+        },
+        abortSignal() {
+          return {
+            data:
+              fail === 'extra' ? [old, reserved, reserved] : [old, reserved],
+            maybeSingle: () => ({ data: reserved })
+          };
+        }
+      }),
+      async rpc(name, args) {
+        calls.push(name);
+        switch (name) {
+          case 'novelight_ai_trial_scope':
+            return { data: fail === 'closed' ? null : grant };
+          case 'novelight_ai_reserve_trial':
+            assert.equal(args.p_ceiling_micros, 250000000);
+            if (fail === 'lost') throw Error('disconnect');
+            if (fail === 'stop') access.stop(identity);
+            return { data: id };
+          case 'novelight_ai_claim_trial':
+            assert.equal(args.p_reservation_id, id);
+            return { data: fail !== 'claim' };
+          case 'novelight_ai_trial_allowed':
+            return { data: fail !== 'permission' };
+          default:
+            throw Error('unexpected RPC');
+        }
+      }
+    };
+    const recorder = {
+      receipt: null,
+      settle: async (args) => ({
+        data: args.p_reservation_id === id && args.p_charged_micros === 71148
+      })
+    };
+    const budget = continuationBudget({
+      recorder,
+      service,
+      access,
+      authorize: async () =>
+        fail === 'expired-session' && calls.includes('novelight_ai_claim_trial')
+          ? { ...identity, sessionId: 'new' }
+          : identity,
+      active: () => true,
+      ledger: async () => state(),
+      sha,
+      feature: key,
+      digest
+    });
+    const run = async () => {
+      const request = {
+        actorId: actor,
+        featureKey: key,
+        workId: 7072,
+        requestHash: grant.request_hash
+      };
+      const res = await budget.reserve({
+        ...request,
+        ceilingMicros: 250000000
+      });
+      const claim = { ...request, reservationId: res.id };
+      assert.equal(await budget.claim(claim), true);
+      await assert.rejects(budget.claim(claim));
+      return claim;
+    };
+    const [first, second] = await Promise.allSettled([run(), run()]);
+    assert.equal(second.status, 'rejected');
+    assert.equal(
+      first.status,
+      fail === 'none' ? 'fulfilled' : 'rejected',
+      fail
+    );
+    const settle = () =>
+      budget.settle({ reservationId: id, chargedMicros: 71148 });
+    await assert.rejects(settle());
+    if (fail === 'none') {
+      assert.equal(first.value.reservationId, id);
+      recorder.receipt = receipt;
+      access.stop(identity);
+      await settle();
+      await assert.rejects(settle());
+    }
+    assert.equal(
+      calls.filter((n) => n === 'novelight_ai_reserve_trial').length,
+      fail === 'closed' ? 0 : 1
+    );
+    assert.equal(
+      calls.some((n) => /settle|release/.test(n)),
+      false
+    );
+    if (['lost', 'closed', 'stop'].includes(fail))
+      assert.ok(!calls.includes('novelight_ai_claim_trial'));
+  }
+});
+
+test('local handoff pins only the latest checked source, session and synthetic snapshot', async () => {
+  const access = ownerWindow('owner', 5, () => 2000);
+  const request = { featureKey: key, selection: { novelId: '7072' } };
+  const prepare = () =>
+    access.prepare(owner, state(), request, async () => ({
+      requestHash: '1'.repeat(64)
+    }));
+  const a = await prepare(),
+    b = await prepare();
+  assert.notEqual(a, b);
+  assert.throws(() => access.prepared(owner, state(), key, a));
+  assert.throws(() => access.prepared(owner, state(), 'art-generation', b));
+  assert.throws(() =>
+    access.prepared({ ...owner, sessionId: 'other' }, state(), key, b)
+  );
+  const current = access.prepared(owner, state(), key, b);
+  current.request.selection.novelId = 'wrong';
+  assert.deepEqual(access.prepared(owner, state(), key, b).request, request);
+  access.halt();
+  assert.equal(access.active(), false);
+  assert.throws(() => access.prepared(owner, state(), key, b));
+});
+
+test('disabled dispatch rejects missing keys and altered confirmations before any service call', async () => {
+  const { executeLocal } = await import('../scripts/owner-local-execute.mjs');
+  let touched = false;
+  const options = {
+    host: {
+      client: { supabaseUrl: STAGING },
+      active: () => true,
+      authorize() {
+        touched = true;
+      }
+    },
+    service: {
+      supabaseUrl: STAGING,
+      rpc() {
+        touched = true;
+      }
+    },
+    body: {
+      action: 'confirm-paid',
+      confirmed: true,
+      sourceHash: 'a'.repeat(64),
+      featureKey: key
+    }
+  };
+  await assert.rejects(executeLocal(options), /LOCAL_EXECUTION_STOP/);
+  await assert.rejects(
+    executeLocal({
+      ...options,
+      key: 'sk-proj-' + 'invalid',
+      body: { ...options.body, selection: {} }
+    }),
+    /LOCAL_EXECUTION_STOP/
+  );
+  assert.equal(touched, false);
 });

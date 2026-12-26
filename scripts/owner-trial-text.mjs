@@ -1,3 +1,4 @@
+import { continuationBudget } from './owner-local-reservation.mjs';
 // Local host only. There is no HTTP handler and the input-only launcher has no
 // path to arm this host. A separate, current, service-owned scope is mandatory.
 import { fixtureRequest, fixtureSource } from './owner-trial-fixtures.mjs';
@@ -132,6 +133,7 @@ export async function executeOwnerText({
   service,
   feature,
   confirmedOperation,
+  continuation,
   sessionKey,
   fixtureContents,
   signal,
@@ -157,8 +159,13 @@ export async function executeOwnerText({
     return r.data;
   };
   const grant = await load();
-  requireTrue(session ? !!grant.batch_id : !grant.batch_id);
-  const request = checkWindow(grant, feature, sha, Date.now());
+  if (continuation) {
+    requireTrue(session && isDeepStrictEqual(continuation.grant, grant));
+    await continuation.check();
+  } else requireTrue(session ? !!grant.batch_id : !grant.batch_id);
+  const request = continuation
+    ? continuation.request
+    : checkWindow(grant, feature, sha, Date.now());
   const operationId = grant.operation_id;
   requireTrue(
     confirmedOperation === operationId &&
@@ -171,27 +178,40 @@ export async function executeOwnerText({
   const ctx = await openOwnerInputs({
     ...host,
     active,
-    ledger: () => readBudget(service, actor, grant)
+    ledger: () =>
+      continuation
+        ? continuation.ledger(grant)
+        : readBudget(service, actor, grant)
   });
   requireTrue(
     ctx.first.sessionId === grant.session_id &&
-      ctx.plan.alternatives.includes(feature) &&
+      (continuation
+        ? ctx.plan.enabled === false
+        : ctx.plan.alternatives.includes(feature)) &&
       grant.prior_nano_usd === ctx.state.prior &&
       grant.remaining_nano_usd === ctx.state.remaining
   );
   const { auth, readers } = fixtureRole(feature)
-    ? fixtureSource(feature, fixtureContents, () => requireTrue(active()))
+    ? fixtureSource(
+        feature,
+        fixtureContents,
+        () => requireTrue(active()),
+        continuation?.synthetic
+      )
     : { auth: { token: host.nonce }, readers: { owner: ctx.owner } };
   const prepared = await createOfflineConnectedReview(readers).prepare(
     request,
     auth
   );
+  if (continuation)
+    requireTrue(continuation.inputHash === prepared.requestHash);
   const check = async () => {
     requireTrue(active());
     await ctx.check();
     await ctx.fixture();
     requireTrue(isDeepStrictEqual(grant, await load()) && active());
-    checkWindow(grant, feature, sha, Date.now());
+    if (continuation) await continuation.check();
+    else checkWindow(grant, feature, sha, Date.now());
   };
   const scope = {
     actorId: actor,
@@ -262,33 +282,45 @@ export async function executeOwnerText({
       return provider.generate({ ...args, timeoutMs });
     }
   };
-  const budget = createSupabaseAiBudget({
-    serviceClient: {
-      from: service.from.bind(service),
-      async rpc(name, args) {
-        if (name === 'novelight_ai_settle_usage') {
-          await pending;
-          return recorder.settle(args);
+  const budget = continuation
+    ? continuationBudget({
+        service,
+        access: continuation.access,
+        authorize: host.authorize,
+        active,
+        ledger: continuation.ledger,
+        sha,
+        feature,
+        digest: continuation.digest,
+        recorder
+      })
+    : createSupabaseAiBudget({
+        serviceClient: {
+          from: service.from.bind(service),
+          async rpc(name, args) {
+            if (name === 'novelight_ai_settle_usage') {
+              await pending;
+              return recorder.settle(args);
+            }
+            requireTrue(
+              active() &&
+                args.p_feature_key === feature &&
+                args.p_request_hash === grant.request_hash &&
+                args.p_actor_id === actor &&
+                args.p_work_id === grant.work_id
+            );
+            if (name === 'novelight_ai_reserve_usage') {
+              requireTrue(args.p_ceiling_micros <= TRIAL_CAP_MICROS);
+              return service.rpc('novelight_ai_reserve_trial', {
+                ...args,
+                p_ceiling_micros: TRIAL_CAP_MICROS
+              });
+            }
+            requireTrue(name === 'novelight_ai_claim_dispatch');
+            return service.rpc('novelight_ai_claim_trial', args);
+          }
         }
-        requireTrue(
-          active() &&
-            args.p_feature_key === feature &&
-            args.p_request_hash === grant.request_hash &&
-            args.p_actor_id === actor &&
-            args.p_work_id === grant.work_id
-        );
-        if (name === 'novelight_ai_reserve_usage') {
-          requireTrue(args.p_ceiling_micros <= TRIAL_CAP_MICROS);
-          return service.rpc('novelight_ai_reserve_trial', {
-            ...args,
-            p_ceiling_micros: TRIAL_CAP_MICROS
-          });
-        }
-        requireTrue(name === 'novelight_ai_claim_dispatch');
-        return service.rpc('novelight_ai_claim_trial', args);
-      }
-    }
-  });
+      });
   const flow = createOfflineConnectedReview(readers, {
     enabled: true,
     externalProcessingApproved: true,

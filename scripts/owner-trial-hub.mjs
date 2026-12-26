@@ -435,7 +435,8 @@ export function ownerRequest(featureKey) {
 // Use exactly the browser renderer's allowlist, notices and grouping. This
 // local text target has no HTML parser, URL loader, navigation or storage.
 export function ownerReviewText(feature, envelope) {
-  if (!fixtureRole(feature)) ownerRequest(feature);
+  if (!fixtureRole(feature) && feature !== 'prepublish-check')
+    ownerRequest(feature);
   if (
     envelope?.featureKey !== feature ||
     envelope?.result?.kind !== AI_TEXT_CONTRACTS[feature].kind

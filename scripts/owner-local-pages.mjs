@@ -38,7 +38,7 @@ const keys = new Set(
 );
 
 // The old paid launcher deliberately stops at its pre-cover baseline.
-async function balance(service, actor) {
+export async function balance(service, actor, expectedScope = null) {
   const [rows, scope, settings, totals] = await Promise.all([
     service
       .from('novelight_ai_usage_requests')
@@ -64,7 +64,10 @@ async function balance(service, actor) {
   ]);
   ensure(
     [rows, scope, settings, totals].every((q) => !q.error) &&
-      scope.data === null &&
+      (expectedScope === null ||
+        (expectedScope.target === 'local-owner-continuation-v1' &&
+          expectedScope.actor_id === actor)) &&
+      isDeepStrictEqual(scope.data, expectedScope) &&
       settings.data.enabled === false &&
       Object.keys(settings.data).length === 5 &&
       Object.entries(settings.data).every(
@@ -131,12 +134,21 @@ export function allowedInput(body) {
 }
 
 async function input(
-  { service, pub, options, ownerMatches, windowAccess },
+  {
+    service,
+    pub,
+    options,
+    ownerMatches,
+    windowAccess,
+    continuationKey,
+    imageOnly
+  },
   actor,
   token,
   body,
   active,
-  expiresAt
+  expiresAt,
+  signal
 ) {
   const access = isDeepStrictEqual(body, { action: 'operator-access' });
   const listing =
@@ -144,8 +156,13 @@ async function input(
     isDeepStrictEqual(body, { action: 'page-inputs', screen: body.screen });
   const stop = isDeepStrictEqual(body, { action: 'stop' });
   ensure(active());
+  const paid = body?.action === 'confirm-paid';
+  if (paid)
+    ensure(
+      continuationKey && imageOnly === (body.featureKey === 'art-generation')
+    );
   const request =
-    access || listing || stop
+    access || listing || stop || paid
       ? null
       : allowedInput(body)
         ? body
@@ -192,6 +209,33 @@ async function input(
     return { stopped: true };
   }
   const nonce = randomUUID();
+  if (paid) {
+    const { executeLocal } = await import('./owner-local-execute.mjs');
+    try {
+      return await executeLocal({
+        host: {
+          actor,
+          client,
+          nonce,
+          authorize,
+          active: () => active() && windowAccess.active(),
+          sessionActive: async () => {
+            await authorize();
+            return true;
+          }
+        },
+        service,
+        access: windowAccess,
+        ledger: (scope) => balance(service, actor, scope),
+        body,
+        key: continuationKey,
+        signal
+      });
+    } catch (error) {
+      windowAccess.halt();
+      throw error;
+    }
+  }
   const ctx = await openOwnerInputs({
     client,
     actor,
@@ -232,7 +276,21 @@ async function input(
     request,
     () => prepareLocalInput(request, { ctx, nonce, service, active })
   );
+  const mayRequest = Boolean(
+    continuationKey &&
+    imageOnly === (request.featureKey === 'art-generation') &&
+    checkCapacity(ctx.state, request.featureKey)
+  );
+  if (mayRequest)
+    console.log(
+      JSON.stringify({
+        feature: request.featureKey,
+        sourceHash,
+        ordinal: (ctx.state.counts.get(request.featureKey) || 0) + 1
+      })
+    );
   return {
+    mayRequest,
     featureKey: request.featureKey,
     sourceHash,
     aiEnabled: false,
@@ -392,6 +450,7 @@ export async function serveOwnerPages(config) {
               supabaseUrl: STAGING,
               supabasePublishableKey: pub,
               pages,
+              continuation: !!config.continuationKey,
               expiresAt
             });
           if (!files.has(url.pathname)) return send(404);
@@ -449,7 +508,13 @@ export async function serveOwnerPages(config) {
         ensure(stop || !busy);
         if (!stop) busy = true;
         try {
-          const deadline = Math.min(expiresAt * 1000, Date.now() + 15000);
+          const paid = body?.action === 'confirm-paid';
+          const deadline = Math.min(
+            expiresAt * 1000,
+            Date.now() + (paid ? 165000 : 15000)
+          );
+          const disconnect = new AbortController();
+          res.once('close', () => disconnect.abort());
           const active = () =>
             !res.destroyed && !req.aborted && Date.now() < deadline;
           const output = await input(
@@ -458,15 +523,21 @@ export async function serveOwnerPages(config) {
             token,
             body,
             active,
-            expiresAt
+            expiresAt,
+            AbortSignal.any([
+              disconnect.signal,
+              AbortSignal.timeout(Math.max(1, deadline - Date.now()))
+            ])
           );
-          ensure(active());
+          ensure(active() && (stop || windowAccess.active()));
           send(200, output);
+          if (stop || !windowAccess.active()) server.close();
         } finally {
           if (!stop) busy = false;
         }
       } catch {
         if (!res.headersSent && !res.destroyed) send(403);
+        if (!windowAccess.active() && server.listening) server.close();
       }
     }
   );
@@ -477,12 +548,25 @@ export async function serveOwnerPages(config) {
       resolve();
     });
   });
-  console.log(JSON.stringify({ origin, expiresAt, mode: 'input-only' }));
-  await new Promise((resolve) =>
-    setTimeout(
-      () => server.close(resolve),
-      Math.max(0, expiresAt * 1000 - Date.now())
-    )
+  console.log(
+    JSON.stringify({
+      origin,
+      expiresAt,
+      mode: config.continuationKey ? 'separate-approval-required' : 'input-only'
+    })
   );
+  await new Promise((resolve) => {
+    const timer = setTimeout(
+      () => {
+        windowAccess.halt();
+        server.close();
+      },
+      Math.max(0, expiresAt * 1000 - Date.now())
+    );
+    server.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
   return { status: 'closed' };
 }

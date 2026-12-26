@@ -68,7 +68,7 @@ export async function verifyCoverKey(key, request = globalThis.fetch) {
   const data = await response.json();
   guard(data?.object === 'model' && data.id === policy.model && !data.error);
 }
-export function coverQuote(g, first, sha, now) {
+export function coverQuote(g, first, sha, now, continuationState = null) {
   const until = Date.parse(g.expires_at),
     ready = Date.parse(g.prepared_at),
     startBy = Date.parse(g.start_by),
@@ -76,7 +76,10 @@ export function coverQuote(g, first, sha, now) {
     issued = Date.parse(g.issued_at),
     checked = Date.parse(g.usage_checked_at);
   guard(
-    g.target === 'local-owner-cover-v1' &&
+    g.target ===
+      (continuationState
+        ? 'local-owner-continuation-v1'
+        : 'local-owner-cover-v1') &&
       g.actor_id === first.user.id &&
       g.session_id === first.sessionId &&
       g.feature_key === feature &&
@@ -90,8 +93,8 @@ export function coverQuote(g, first, sha, now) {
       g.model === policy.model &&
       g.provider_project_id === ANALYTICS_PROJECT &&
       g.cap_micros === TRIAL_CAP_MICROS &&
-      g.remaining_nano_usd === balance &&
-      g.prior_nano_usd === 665314578 &&
+      g.remaining_nano_usd === (continuationState?.remaining ?? balance) &&
+      g.prior_nano_usd === (continuationState?.prior ?? 665314578) &&
       g.provider_prerequisites_verified === true &&
       g.single_image_exception === true &&
       g.moderation_approved === true &&
@@ -121,7 +124,7 @@ export function coverQuote(g, first, sha, now) {
     now
   });
   guard(
-    quote.reviewThresholdUSDMicros * 1000 <= balance &&
+    quote.reviewThresholdUSDMicros * 1000 <= g.remaining_nano_usd &&
       quote.reservationMicros === TRIAL_CAP_MICROS
   );
   return quote;
@@ -218,6 +221,7 @@ export async function runCover({
   first,
   service,
   grant: g,
+  continuation,
   sha,
   key,
   selection
@@ -237,8 +241,12 @@ export async function runCover({
       sessionSha(true) === sha &&
       /^sk-proj-/.test(key)
   );
-  const quote = coverQuote(g, first, sha, Date.now());
-  const signal = globalThis.AbortSignal.timeout(135000);
+  if (continuation) await continuation.check();
+  const quote = coverQuote(g, first, sha, Date.now(), continuation?.state);
+  const timeout = globalThis.AbortSignal.timeout(135000);
+  const signal = continuation
+    ? globalThis.AbortSignal.any([timeout, continuation.signal])
+    : timeout;
   const current = () =>
     host.active() === true &&
     !signal.aborted &&
@@ -246,12 +254,21 @@ export async function runCover({
   const ctx = await openOwnerInputs({
     ...host,
     active: current,
-    ledger: () => readBudget(service, actor, g)
+    ledger: () =>
+      continuation ? continuation.ledger(g) : readBudget(service, actor, g)
   });
   guard(ctx.first.sessionId === first.sessionId);
-  checkCoverBalance(ctx.state);
+  if (continuation) {
+    const prepared = await createOfflineArtReview({
+      ownerReader: ctx.owner,
+      reviewImage: () => guard(false)
+    }).prepare(selection, host.nonce);
+    guard(prepared.requestHash === continuation.inputHash);
+    continuation.access.admit(ctx.first, ctx.state, sha, g);
+  } else checkCoverBalance(ctx.state);
   const fresh = async () => {
     guard(current());
+    if (continuation) await continuation.check();
     await ctx.check();
     await ctx.fixture();
     const r = await service.rpc('novelight_ai_trial_scope');
@@ -384,12 +401,13 @@ export async function runCover({
       .eq('actor_id', actor)
       .eq('work_id', g.work_id)
       .eq('feature_key', feature)
+      .eq('request_hash', g.request_hash)
       .single();
     guard(!r.error);
     const debit = coverDebit(r.data, g, sourceHash, quote);
     await fresh();
     return {
-      remaining: balance - debit,
+      remaining: g.remaining_nano_usd - debit,
       png: imageCandidateForScreen(result.reviewed).pngBase64
     };
   } finally {

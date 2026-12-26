@@ -12,6 +12,8 @@ import {
 } from '../api/_lib/ai/prepublish-trial-provider.js';
 import { catalog, budget, fixtureRole } from './owner-trial-hub.mjs';
 
+import { ANALYTICS_PROJECT } from '../api/_lib/ai/isolated-text-delegation.js';
+
 const valid = new Set(catalog().map((r) => r.key));
 const art = 'art-generation';
 const requireSafe = (ok) => {
@@ -143,7 +145,7 @@ export function checkContinuation(
       Number.isFinite(Date.parse(grant.usage_checked_at)) &&
       Date.parse(grant.usage_checked_at) <= issued &&
       now - Date.parse(grant.usage_checked_at) <= 600000 &&
-      grant.feature_key === feature &&
+      grant.provider_project_id === ANALYTICS_PROJECT &&
       grant.sha === sha &&
       /^[a-f0-9]{40}$/.test(sha) &&
       hash.test(sourceHash) &&

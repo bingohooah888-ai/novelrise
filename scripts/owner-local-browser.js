@@ -112,6 +112,8 @@
   const doc = w.document;
   let closed = false;
   async function ask(body) {
+    const paid = body.action === 'confirm-paid';
+    if (paid && config.continuation !== true) deny();
     const { data, error } = await client.auth.getSession();
     const session = data?.session;
     if (error || !session || closed || Date.now() >= end) deny();
@@ -119,7 +121,7 @@
       method: 'POST',
       redirect: 'error',
       cache: 'no-store',
-      signal: w.AbortSignal.timeout(17000),
+      signal: w.AbortSignal.timeout(paid ? 170000 : 17000),
       headers: {
         'Content-Type': 'application/json',
         'X-Novelight-Input-Preview': '1',
@@ -135,7 +137,10 @@
       after.data?.session?.access_token !== session.access_token ||
       closed ||
       Date.now() >= end ||
-      result.aiEnabled !== false
+      (paid
+        ? result.featureKey !== body.featureKey ||
+          result.sourceHash !== body.sourceHash
+        : result.aiEnabled !== false)
     )
       deny();
     return result;
@@ -146,6 +151,81 @@
     parent.appendChild(node);
     return node;
   };
+  let currentPanel,
+    sending = false;
+  function offer(value, label, consent) {
+    if (closed || sending || !value.mayRequest || config.continuation !== true)
+      return;
+    currentPanel?.remove();
+    const panel = el('section', '', doc.body);
+    currentPanel = panel;
+    panel.style.cssText =
+      'position:fixed;inset:auto 4% 3%;z-index:99998;padding:16px;background:white;color:#143449;max-height:60vh;overflow:auto;border:2px solid #104558';
+    const image = value.featureKey === 'art-generation';
+    const warning =
+      label +
+      '　承認済みの合成入力をOpenAIに送信します。予約上限250円。' +
+      (image
+        ? '画像1枚。審査拒否時にも課金される場合があります。'
+        : 'テキスト1件。') +
+      '自動保存・再送なし。';
+    el('p', warning, panel);
+    const button = el('button', '別途承認した有料実行を1回確認', panel);
+    const close = el('button', '閉じる', panel);
+    close.onclick = () => panel.remove();
+    const output = el('pre', '', panel);
+    output.style.whiteSpace = 'pre-wrap';
+    button.onclick = async (event) => {
+      if (
+        !event.isTrusted ||
+        closed ||
+        sending ||
+        button.disabled ||
+        currentPanel !== panel ||
+        Date.now() >= end ||
+        (image && !consent?.checked) ||
+        !w.confirm(warning + ' 今回の有料実行を承認しますか？')
+      )
+        return;
+      sending = true;
+      button.disabled = close.disabled = true;
+      output.textContent =
+        '本人認証・許可・会計を照合中です。再送しないでください。';
+      try {
+        const result = await ask({
+          action: 'confirm-paid',
+          featureKey: value.featureKey,
+          sourceHash: value.sourceHash,
+          confirmed: true
+        });
+        if (
+          !Number.isSafeInteger(result.remainingNanoUsd) ||
+          result.remainingNanoUsd < 0 ||
+          result.remainingNanoUsd >= 824468322
+        )
+          deny();
+        output.textContent =
+          '精算後の残予算 $' +
+          (result.remainingNanoUsd / 1e9).toFixed(9) +
+          '\n';
+        if (image) {
+          if (!/^[A-Za-z0-9+/]+=*$/u.test(result.png || '')) deny();
+          const img = el('img', '', panel);
+          img.alt = '本人限定・未保存の画像候補';
+          img.style.maxWidth = '100%';
+          img.src = 'data:image/png;base64,' + result.png;
+        } else output.textContent += result.display;
+      } catch {
+        output.textContent =
+          '停止しました。送信・精算の有無を照合するまで再実行しないでください。';
+      } finally {
+        sending = false;
+        close.disabled = false;
+      }
+    };
+    w.addEventListener('pagehide', () => panel.remove(), { once: true });
+  }
+  if (config.continuation === true) w.NovelightOwnerContinuation = offer;
   async function connect(page, bar) {
     const root = doc.querySelector('[data-novelight-ai-review-host]');
     const main = doc.querySelector('main');
@@ -189,7 +269,10 @@
       title.style.cssText = 'font-size:21px;margin:0;color:#143449';
       el(
         'div',
-        '入力確認のみ　残予算 $' + (state.remainingNanoUsd / 1e9).toFixed(9),
+        (config.continuation
+          ? '本人限定　残予算 $'
+          : '入力確認のみ　残予算 $') +
+          (state.remainingNanoUsd / 1e9).toFixed(9),
         root
       );
       for (const item of state.inputs) {
@@ -204,7 +287,9 @@
         if (item.rights) {
           const label = el(
             'label',
-            'この架空素材の利用権を確認しました（生成・外部送信なし）',
+            config.continuation
+              ? 'この架空素材の利用権を確認しました。生成には別途承認が必要です。'
+              : 'この架空素材の利用権を確認しました（生成・外部送信なし）',
             section
           );
           consent = doc.createElement('input');
@@ -248,6 +333,7 @@
             )
               deny();
             status.textContent = '　入力確認済み・AI未実行';
+            offer(result, item.label, consent);
           } catch {
             status.textContent = '　確認できません。AI未実行';
           } finally {
@@ -264,7 +350,9 @@
     bar.style.cssText =
       'position:sticky;top:0;z-index:99999;padding:10px;background:#103951;color:white;text-align:center;font:14px sans-serif';
     bar.textContent =
-      'NOVELIGHT　ローカル・Staging本人限定　読み取り専用・AI実行停止中　' +
+      (config.continuation
+        ? 'NOVELIGHT ローカル・本人限定　有料実行は個別承認制　'
+        : 'NOVELIGHT　ローカル・Staging本人限定　読み取り専用・AI実行停止中　') +
       new Date(end).toLocaleTimeString('ja-JP') +
       ' まで　';
     const page = config.pages.find(

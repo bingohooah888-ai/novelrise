@@ -1265,6 +1265,10 @@
         if (!host.current() || value.featureKey !== feature || value.aiEnabled !== false ||
             !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
             (secondary ? Object.hasOwn(value, 'selection') : JSON.stringify(value.selection) !== JSON.stringify(selection))) throw new Error('unavailable');
+        const view = root.ownerDocument.defaultView;
+        if (value.mayRequest === true && localNotes(view.location)) {
+          view.NovelightOwnerContinuation?.(value, feature);
+        }
       } finally {
         root.ownerDocument.defaultView.clearTimeout(timer);
         const index = host.cleanups.indexOf(abort);

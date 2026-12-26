@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 // Staging fixture only. No user credentials, shared admin allowlist or live execution.
 import { createHash, randomUUID } from 'node:crypto';
 import { createTextReaders } from '../api/_lib/ai/text-execution.js';
@@ -63,7 +64,7 @@ const adminTables = {
   'kpi-anomaly': ['user_lifecycle', 'episode_pv_events']
 };
 
-export async function verifyFixtureAnchor(service) {
+export async function verifyFixtureAnchor(service, expectedScope = null) {
   if (service.supabaseUrl !== STAGING) deny();
   const [n, e, scope, settings] = await Promise.all([
     service
@@ -95,7 +96,9 @@ export async function verifyFixtureAnchor(service) {
   ]);
   if (
     [n, e, scope, settings].some((x) => x.error) ||
-    scope.data !== null ||
+    (expectedScope !== null &&
+      expectedScope.target !== 'local-owner-continuation-v1') ||
+    !isDeepStrictEqual(scope.data, expectedScope) ||
     settings.data?.enabled !== false ||
     Object.keys(settings.data).length !== 5 ||
     Object.entries(settings.data).some(
@@ -329,7 +332,7 @@ export function fixtureRequest(featureKey) {
 }
 
 // No session token or service client can enter the emulated reader.
-export function fixtureSource(key, contents, check) {
+export function fixtureSource(key, contents, check, synthetic) {
   fixtureRequest(key);
   if (
     contents?.length !== 2 ||
@@ -337,9 +340,9 @@ export function fixtureSource(key, contents, check) {
     contents[1] !== body
   )
     deny();
-  const actor = randomUUID(),
-    token = randomUUID(),
-    binding = randomUUID();
+  const actor = synthetic?.actor ?? randomUUID(),
+    token = synthetic?.nonce ?? randomUUID(),
+    binding = synthetic?.binding ?? randomUUID();
   const admin = Object.hasOwn(adminTables, key);
   if (admin !== (fixtureRole(key) === 'admin')) deny();
   const source = snapshotClient(key, actor, token, contents, check);

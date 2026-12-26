@@ -121,7 +121,8 @@ async function run(lines) {
     action,
     marker,
     feature,
-    confirmedOperation
+    confirmedOperation,
+    continuationKey
   } = JSON.parse(
     (lines ? (await lines.next()).value : readFileSync(0, 'utf8')).replace(
       /^\uFEFF/,
@@ -165,9 +166,33 @@ async function run(lines) {
       Object.values(runtime.data).every((x) => x === false || x === 0)
   );
   const grant = await readScope();
+  if (process.argv[2] === '--owner-continuation') {
+    requireCheck(
+      action === 'owner-continuation' &&
+        grant === null &&
+        !email &&
+        !password &&
+        typeof continuationKey === 'string' &&
+        /^sk-proj-[A-Za-z0-9_-]+$/.test(continuationKey)
+    );
+    const { sessionSha } = await import('./owner-trial-text.mjs');
+    const imageOnly = env.NOVELIGHT_LOCAL_EVIDENCE === 'local-image-one-shot';
+    requireCheck(/^[a-f0-9]{40}$/.test(sessionSha(imageOnly)));
+    const { serveOwnerPages } = await import('./owner-local-pages.mjs');
+    return serveOwnerPages({
+      service,
+      pub,
+      options,
+      ownerMatches,
+      ownerIdMatches,
+      continuationKey,
+      imageOnly
+    });
+  }
   if (process.argv[2] === '--local-pages') {
     requireCheck(
       action === 'local-pages' &&
+        !continuationKey &&
         grant === null &&
         !email &&
         !password &&

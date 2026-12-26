@@ -109,6 +109,18 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
   };
   return {
     verify,
+    halt() {
+      stopped = true;
+      pending = undefined;
+    },
+    active: () => !stopped && now() < expiresAt * 1000,
+    prepared(identity, state, key, digest) {
+      verify(identity, state);
+      guard(
+        !busy && pending && pending.key === key && pending.digest === digest
+      );
+      return structuredClone(pending);
+    },
     stop(identity) {
       guard(
         identity.user.id === actor &&
@@ -148,18 +160,25 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
         const result = await read();
         verify(identity, state);
         guard(/^[a-f0-9]{64}$/.test(result.requestHash));
-        // This handle is display evidence only. Cannot be used for dispatch.
+        // A fresh handle pins this input. It grants no permission on its own.
         const digest = createHash('sha256')
           .update(
             JSON.stringify([
               id,
               session,
               request.featureKey,
+              randomUUID(),
               result.requestHash
             ])
           )
           .digest('hex');
-        pending = { key: request.featureKey, digest };
+        pending = {
+          key: request.featureKey,
+          digest,
+          request: structuredClone(request),
+          inputHash: result.requestHash,
+          synthetic: result.synthetic
+        };
         return digest;
       } finally {
         busy = false;
@@ -177,6 +196,9 @@ export async function prepareLocalInput(
   guard(active() && row);
   const check = () => guard(active());
   let result;
+  const synthetic = row.fixture
+    ? { actor: randomUUID(), binding: randomUUID(), nonce: randomUUID() }
+    : undefined;
   if (key === image) {
     const art = createOfflineArtReview({
       ownerReader: ctx.owner,
@@ -185,7 +207,7 @@ export async function prepareLocalInput(
     result = await art.prepare(request.selection, nonce);
   } else {
     const { readers, auth } = row.fixture
-      ? fixtureSource(key, await verifyFixtureAnchor(service), check)
+      ? fixtureSource(key, await verifyFixtureAnchor(service), check, synthetic)
       : { readers: { owner: ctx.owner }, auth: { token: nonce } };
     check();
     const flow = createOfflineConnectedReview(readers).openSession(
@@ -203,5 +225,5 @@ export async function prepareLocalInput(
   await ctx.check();
   await ctx.fixture();
   check();
-  return { requestHash: result.requestHash };
+  return { requestHash: result.requestHash, synthetic };
 }
