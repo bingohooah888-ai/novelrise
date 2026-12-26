@@ -99,11 +99,7 @@ export function textWindow({
         session = identity.sessionId;
         started = at;
         epoch = tick;
-        end = Math.min(
-          started + hour,
-          identity.exp * 1000,
-          Date.parse('2026-12-27T01:32:13+09:00')
-        );
+        end = Math.min(started + hour, identity.exp * 1000);
         ensure(end - now() >= 90000);
       } finally {
         blocked = started !== undefined && !(end - now() >= 90000);
@@ -116,8 +112,7 @@ export function textWindow({
           session === identity.sessionId &&
           slot(state) === attempts &&
           attempts < 3 &&
-          feature !== 'art-generation' &&
-          feature !== 'writing-assistant' &&
+          feature === 'work-analysis' &&
           checkCapacity(state, feature) &&
           /^[a-f0-9]{64}$/.test(sourceHash)
       );

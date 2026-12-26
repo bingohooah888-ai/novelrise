@@ -77,14 +77,20 @@ test('per-operation expiry clips to session and hard stop, with no deadline rese
   }
 });
 
-test('resume rejects reset and clips to original deadline', async () => {
+test('resume rejects reset and allows only work analysis for one hour after a fresh start', async () => {
   const reset = fixture();
   reset.state.requests.delete(33);
   await assert.rejects(reset.start());
   const f = fixture();
-  const until = Date.parse('2026-12-27T01:32:13+09:00');
-  f.advance(until - 200000 - f.clock());
+  const at = Date.parse('2026-12-27T07:30:00+09:00');
+  f.advance(at - f.clock());
+  const until = at + 3600000;
   assert.equal(await f.start({ ...actor, exp: until / 1000 + 6000 }), until);
-  f.advance(200000);
+  await assert.rejects(f.op('novel-bible'));
+  assert.equal(f.run.attempts, 1);
+  assert.equal((await f.op()).grant.slot, 2);
+  f.advance(3600000);
+  assert.equal(f.run.active(), false);
+  await assert.rejects(f.start({ ...actor, exp: until / 1000 + 6000 }));
   await assert.rejects(f.op());
 });

@@ -323,7 +323,7 @@ async function input(
     (!textRun ||
       (textRun.active() &&
         textRun.attempts < 3 &&
-        request.featureKey !== 'writing-assistant')) &&
+        request.featureKey === 'work-analysis')) &&
     imageOnly === (request.featureKey === 'art-generation') &&
     checkCapacity(ctx.state, request.featureKey)
   );

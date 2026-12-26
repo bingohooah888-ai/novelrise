@@ -375,7 +375,7 @@
       if (!config.started) {
         const start = el(
           'button',
-          '本人試験を再開（残り2回・1:32:13まで）',
+          '本人試験を再開（作品分析のみ・残り2回・最長60分）',
           bar
         );
         start.type = 'button';
