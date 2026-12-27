@@ -231,6 +231,7 @@
             !Number.isSafeInteger(config.floor) ||
             result.remainingNanoUsd < config.floor ||
             (!image &&
+              result.reviewRejected !== true &&
               (typeof result.display !== 'string' || !result.display.trim()))
           )
             deny();
@@ -245,6 +246,12 @@
           '精算後の残予算 $' +
           (result.remainingNanoUsd / 1e9).toFixed(9) +
           '\n';
+        if (!image && result.reviewRejected === true) {
+          config.continuation = false;
+          output.textContent +=
+            '1件精算済み。生成結果が検証を通らなかったため、表示せず停止しました。再送せず、サインアウトして終了してください。';
+          return;
+        }
         if (image) {
           if (!/^[A-Za-z0-9+/]+=*$/u.test(result.png || '')) deny();
           const img = el('img', '', panel);

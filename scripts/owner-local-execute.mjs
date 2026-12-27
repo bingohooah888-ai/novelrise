@@ -1,4 +1,5 @@
 // Local server only. No key, session identifier or receipt is sent to the browser.
+import { aiReviewCode } from '../api/_lib/ai/context.js';
 import { isDeepStrictEqual } from 'node:util';
 import { checkContinuation } from './owner-local-budget.mjs';
 import { executeOwnerText, sessionSha } from './owner-trial-text.mjs';
@@ -84,25 +85,55 @@ export async function executeLocal({
     const fixtureContents = role
       ? await verifyFixtureAnchor(service, grant)
       : undefined;
-    const reviewed = await executeOwnerText({
-      ...host,
-      service,
-      continuation,
-      fixtureContents,
-      feature,
-      sessionKey: key,
-      confirmedOperation: grant.operation_id,
-      signal
-    });
-    result = { display: ownerReviewText(feature, reviewed) };
+    result = await localTextResult(feature, () =>
+      executeOwnerText({
+        ...host,
+        service,
+        continuation,
+        fixtureContents,
+        feature,
+        sessionKey: key,
+        confirmedOperation: grant.operation_id,
+        signal
+      })
+    );
   }
+  return reconcileLocalResult({ result, grant, state, ledger, check });
+}
+
+// A rejected answer cannot be rendered or retried. Report a charge only
+// through the same authenticated, reconciled return path as a valid result.
+export async function localTextResult(feature, execute) {
+  let reviewed;
+  try {
+    reviewed = await execute();
+  } catch (error) {
+    const code = aiReviewCode(error);
+    if (!code?.startsWith('AI_RESPONSE_')) throw error;
+    return { reviewRejected: true, reviewCode: code };
+  }
+  return { display: ownerReviewText(feature, reviewed) };
+}
+export async function reconcileLocalResult({
+  result,
+  grant,
+  state,
+  ledger,
+  check
+}) {
+  const feature = grant.feature_key,
+    digest = grant.source_hash,
+    image = feature === 'art-generation';
+  if (result.reviewRejected) await check();
   const after = await ledger(grant);
   guard(
     after.requests.has(grant.request_hash) &&
       after.requests.size === state.requests.size + 1 &&
       after.counts.get(feature) === grant.ordinal &&
       after.remaining < state.remaining &&
-      (image ? result.remaining === after.remaining : !!result.display)
+      (image
+        ? result.remaining === after.remaining
+        : result.reviewRejected === true || !!result.display)
   );
   await check();
   return {

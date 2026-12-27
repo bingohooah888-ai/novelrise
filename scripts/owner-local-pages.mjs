@@ -133,6 +133,17 @@ export function allowedInput(body) {
   );
 }
 
+// Capture eligibility before latching STOP. No output crosses a revoked session.
+export function checkLocalDelivery(output, windowAccess, active, stop) {
+  const allowed = active() && (stop || windowAccess.active());
+  if (output.reviewRejected === true) {
+    windowAccess.halt();
+    console.log(
+      JSON.stringify({ settled: true, reviewCode: output.reviewCode })
+    );
+  }
+  ensure(allowed);
+}
 async function input(
   {
     service,
@@ -609,7 +620,7 @@ export async function serveOwnerPages(config) {
               AbortSignal.timeout(Math.max(1, deadline - Date.now()))
             ])
           );
-          ensure(active() && (stop || windowAccess.active()));
+          checkLocalDelivery(output, windowAccess, active, stop);
           if (output.started) armTimer();
           send(200, output);
           if (stop || !windowAccess.active()) server.close();
