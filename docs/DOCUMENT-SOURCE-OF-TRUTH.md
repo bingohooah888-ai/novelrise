@@ -89,6 +89,7 @@ This file is the machine-readable registry for formal NOVELIGHT documentation. T
     {"path":"docs/STRIPE-PRODUCTION-BOOTSTRAP.md","status":"CURRENT","role":"stripe-production-bootstrap","singletonRole":true,"classification":"CURRENT_CANDIDATE","historicalReferences":[]},
     {"path":"docs/SUPABASE-PRODUCTION-DEPLOY.md","status":"CURRENT","role":"supabase-production-deploy","singletonRole":true,"classification":"CURRENT_CANDIDATE","historicalReferences":[]},
     {"path":"docs/WORK-EXECUTION-PREFLIGHT.md","status":"CURRENT","role":"work-execution-preflight","singletonRole":true,"classification":"CURRENT_CANDIDATE","historicalReferences":[]},
+    {"path":"docs/owner-local-window.md","status":"CURRENT","role":"owner-local-window","singletonRole":true,"classification":"CURRENT_CANDIDATE","historicalReferences":[]},
     {"path":"docs/development-workflow.md","status":"CURRENT","role":"development-workflow","singletonRole":true,"classification":"CURRENT_CANDIDATE","historicalReferences":[]},
     {"path":"docs/exposure-allocation-beta-v2.md","status":"CURRENT","role":"exposure-allocation-current","singletonRole":true,"classification":"CURRENT_CANDIDATE","historicalReferences":[]},
     {"path":"docs/exposure-allocation-beta.md","status":"SUPERSEDED","role":"exposure-allocation-current","singletonRole":false,"classification":"SUPERSEDED_CANDIDATE","supersededBy":"docs/exposure-allocation-beta-v2.md","historicalReferences":[]},
