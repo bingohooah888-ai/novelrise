@@ -186,20 +186,21 @@ async function run(lines) {
     const { textWindow, verifyTextKey } =
       await import('./owner-local-window.mjs');
     let secret = continuationKey;
-    const textRun = imageOnly
-      ? undefined
-      : textWindow({
-          sha,
-          verifyKey: () => verifyTextKey(secret),
-          scoped: (grant) =>
-            createClient(STAGING, srv, {
-              ...options,
-              global: {
-                ...options.global,
-                headers: { 'x-novelight-window': JSON.stringify(grant) }
-              }
-            })
-        });
+    const { verifyCoverKey } = await import('./owner-trial-cover.mjs');
+    const textRun = textWindow({
+      imageOnly,
+      sha,
+      verifyKey: () =>
+        imageOnly ? verifyCoverKey(secret) : verifyTextKey(secret),
+      scoped: (grant) =>
+        createClient(STAGING, srv, {
+          ...options,
+          global: {
+            ...options.global,
+            headers: { 'x-novelight-window': JSON.stringify(grant) }
+          }
+        })
+    });
     if (deferred)
       void lines
         .next()

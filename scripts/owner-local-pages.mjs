@@ -163,7 +163,9 @@ async function input(
   const paid = body?.action === 'confirm-paid';
   if (paid)
     ensure(
-      continuationKey && imageOnly === (body.featureKey === 'art-generation')
+      textRun &&
+        continuationKey &&
+        imageOnly === (body.featureKey === 'art-generation')
     );
   const request =
     start || access || listing || stop || paid
@@ -220,12 +222,18 @@ async function input(
         ensure(textRun.active());
         const first = await authorize();
         const state = await balance(service, actor);
-        windowAccess.prepared(first, state, body.featureKey, body.sourceHash);
-        const operation = await textRun.operation(
+        const pending = windowAccess.prepared(
           first,
           state,
           body.featureKey,
           body.sourceHash
+        );
+        const operation = await textRun.operation(
+          first,
+          state,
+          body.featureKey,
+          body.sourceHash,
+          pending.request.selection?.rightsConfirmed
         );
         service = operation.service;
       }
@@ -249,6 +257,7 @@ async function input(
         key: continuationKey,
         signal
       });
+      textRun.settled(result);
       return { ...result, attempts: textRun?.attempts };
     } catch (error) {
       windowAccess.halt();
@@ -300,6 +309,11 @@ async function input(
       console.log(
         JSON.stringify({
           authenticated: true,
+          ledgerBase: {
+            remaining: ctx.state.remaining,
+            totalMicros: ctx.state.totalMicros,
+            counts: Object.fromEntries(ctx.state.counts)
+          },
           sessionPin: createHash('sha256')
             .update(ctx.first.sessionId)
             .digest('hex')
@@ -320,10 +334,7 @@ async function input(
   );
   const mayRequest = Boolean(
     continuationKey &&
-    (!textRun ||
-      (textRun.active() &&
-        textRun.attempts < 3 &&
-        request.featureKey === 'work-analysis')) &&
+    textRun?.permits(ctx.state, request.featureKey) &&
     imageOnly === (request.featureKey === 'art-generation') &&
     checkCapacity(ctx.state, request.featureKey)
   );
@@ -516,6 +527,10 @@ export async function serveOwnerPages(config) {
               textWindow: !!textRun,
               started: !!textRun?.end,
               attempts: textRun?.attempts,
+              limit: textRun?.limit,
+              remaining: textRun?.remaining,
+              floor: textRun?.floor,
+              imageOnly: !!config.imageOnly,
               expiresAt
             });
           if (!files.has(url.pathname)) return send(404);

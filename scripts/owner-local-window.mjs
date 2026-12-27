@@ -4,7 +4,7 @@ import { operationHash } from '../api/_lib/ai/prepublish-trial-provider.js';
 import { fixtureRole } from './owner-trial-hub.mjs';
 import { checkCapacity } from './owner-local-budget.mjs';
 const model = 'gpt-5.6-luna';
-const hour = 3600000;
+import { validateApproval, reserveFor } from './owner-local-approval.mjs';
 const ensure = (ok) => {
   if (!ok) throw Error('OWNER_WINDOW_STOP');
 };
@@ -30,6 +30,7 @@ export async function verifyTextKey(key) {
 export function textWindow({
   sha,
   scoped,
+  imageOnly = false,
   verifyKey,
   now = Date.now,
   monotonic = () => performance.now()
@@ -40,26 +41,50 @@ export function textWindow({
     end,
     session,
     blocked = false,
-    attempts = 2;
+    attempts = 0,
+    settledCount = 0,
+    approval,
+    actor,
+    remaining,
+    prepared;
+  const used = new Map();
   const active = () =>
-    !blocked &&
     started !== undefined &&
     now() >= started &&
     now() < end &&
-    monotonic() - epoch < hour;
-  const slot = (state) => state.requests.size - 33;
-  const ready = async (identity, state) => {
-    ensure(
-      slot(state) === 2 &&
-        state.counts.size === 2 &&
-        state.counts.get('writing-assistant') === 1 &&
-        state.counts.get('work-analysis') === 1 &&
-        state.remaining === 822300212 &&
-        state.prior === 673682688 &&
-        state.totalMicros === 302147406
+    monotonic() >= epoch &&
+    monotonic() - epoch < end - started;
+  const matches = (state) => {
+    const b = approval.base;
+    const counts = new Map(Object.entries(b.counts));
+    for (const [key, n] of used) counts.set(key, (counts.get(key) || 0) + n);
+    return (
+      counts.size === state.counts.size &&
+      [...counts].every(([k, n]) => state.counts.get(k) === n) &&
+      state.requests.size ===
+        33 + [...counts.values()].reduce((sum, n) => sum + n, 0) &&
+      state.remaining === remaining &&
+      state.prior + remaining === 1495982900 &&
+      (attempts
+        ? state.totalMicros > b.totalMicros
+        : state.totalMicros === b.totalMicros)
     );
+  };
+  const permits = (state, key) =>
+    !blocked &&
+    active() &&
+    matches(state) &&
+    attempts < approval.uses &&
+    Object.hasOwn(approval.features, key) &&
+    (used.get(key) || 0) < approval.features[key] &&
+    checkCapacity(state, key) &&
+    remaining - reserveFor(approval.mode) >=
+      approval.base.remaining - approval.cap &&
+    (!imageOnly || now() < started + 600000) &&
+    end - now() >= (imageOnly ? 600000 : 90000);
+  const ready = async (identity, state, at) => {
     const probe = {
-      target: 'owner-text-ready',
+      target: 'owner-window-ready-v2',
       batch_id: batch,
       sha,
       session_id: identity.sessionId,
@@ -74,22 +99,54 @@ export function textWindow({
         r.data.session_id === identity.sessionId &&
         r.data.actor_id === identity.user.id
     );
+    approval = validateApproval(r.data.approval);
+    remaining = approval.base.remaining;
+    ensure(
+      (approval.mode === 'image') === imageOnly &&
+        at >= approval.from &&
+        at < approval.until &&
+        matches(state) &&
+        Object.keys(approval.features).some((k) => checkCapacity(state, k))
+    );
     await verifyKey();
   };
   return {
     pin: createHash('sha256').update(batch).digest('hex'),
     active,
+    permits,
+    get limit() {
+      return approval?.uses;
+    },
+    get remaining() {
+      return remaining;
+    },
+    get floor() {
+      return approval && approval.base.remaining - approval.cap;
+    },
+    settled(result) {
+      ensure(
+        blocked &&
+          attempts === settledCount + 1 &&
+          Number.isSafeInteger(result.remainingNanoUsd) &&
+          result.remainingNanoUsd < remaining &&
+          result.remainingNanoUsd >= this.floor
+      );
+      remaining = result.remainingNanoUsd;
+      settledCount = attempts;
+      blocked = false;
+    },
     get end() {
       return end;
     },
     get attempts() {
-      return attempts;
+      return settledCount;
     },
     async start(identity, state, at, tick) {
       ensure(started === undefined && !blocked);
       blocked = true;
       try {
-        await ready(identity, state);
+        await ready(identity, state, at);
+        prepared = now();
         ensure(
           Number.isSafeInteger(at) &&
             at <= now() &&
@@ -97,31 +154,42 @@ export function textWindow({
             Number.isFinite(tick) &&
             tick <= monotonic()
         );
+        actor = identity.user.id;
         session = identity.sessionId;
+        const expiry = Math.min(
+          at + approval.seconds * 1000,
+          approval.until,
+          identity.exp * 1000
+        );
+        ensure(
+          Number.isSafeInteger(expiry) &&
+            expiry - now() >= (imageOnly ? 600000 : 90000)
+        );
         started = at;
         epoch = tick;
-        end = Math.min(started + hour, identity.exp * 1000);
-        ensure(end - now() >= 90000);
+        end = expiry;
       } finally {
-        blocked = started !== undefined && !(end - now() >= 90000);
+        blocked = false;
       }
       return end;
     },
-    async operation(identity, state, feature, sourceHash) {
+    async operation(identity, state, feature, sourceHash, rightsConfirmed) {
       ensure(
-        active() &&
+        permits(state, feature) &&
+          (!imageOnly || rightsConfirmed === true) &&
+          actor === identity.user.id &&
           session === identity.sessionId &&
-          slot(state) === attempts &&
-          attempts < 3 &&
-          feature === 'work-analysis' &&
-          checkCapacity(state, feature) &&
           /^[a-f0-9]{64}$/.test(sourceHash)
       );
       blocked = true;
       await verifyKey();
       const issued = now();
+      ensure(!imageOnly || issued < started + 600000);
       ensure(
-        issued >= started && end - issued >= 90000 && monotonic() - epoch < hour
+        issued >= started &&
+          end - issued >= 90000 &&
+          active() &&
+          (!imageOnly || end - issued >= 600000)
       );
       const op = randomUUID(),
         role = fixtureRole(feature);
@@ -136,14 +204,26 @@ export function textWindow({
         operation_id: op,
         request_hash: operationHash(identity.user.id, op),
         ordinal: (state.counts.get(feature) || 0) + 1,
-        slot: attempts + 1,
+        slot: state.requests.size - 33 + 1,
         started_at: new Date(started).toISOString(),
         issued_at: new Date(issued).toISOString(),
         expires_at: new Date(Math.min(end, issued + 600000)).toISOString(),
         usage_checked_at: new Date(issued).toISOString(),
         provider_project_id: ANALYTICS_PROJECT,
         provider_prerequisites_verified: true,
-        model,
+        model: imageOnly ? 'gpt-image-2.5-sunburst-2026-09-08' : model,
+        ...(imageOnly
+          ? {
+              approvals: approval.image,
+              rights_confirmed: rightsConfirmed,
+              moderation_approved: true,
+              single_image_exception: true,
+              micro_jpy_per_usd: 231000000,
+              prepared_at: new Date(prepared).toISOString(),
+              provider_checked_at: new Date(prepared).toISOString(),
+              start_by: new Date(prepared + 600000).toISOString()
+            }
+          : {}),
         work_id: 7072,
         episode_id: 9324,
         cap_micros: 250000000,
@@ -153,7 +233,7 @@ export function textWindow({
         remaining_nano_usd: state.remaining
       };
       attempts++;
-      blocked = false;
+      used.set(feature, (used.get(feature) || 0) + 1);
       return { service: scoped(grant), grant };
     }
   };

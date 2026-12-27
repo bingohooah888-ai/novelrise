@@ -153,12 +153,24 @@
     return node;
   };
   let counter, balanceLabel;
+  const usageLabel = () =>
+    '　精算済み ' +
+    config.attempts +
+    '/' +
+    config.limit +
+    '　今回の残枠 $' +
+    ((config.remaining - config.floor) / 1e9).toFixed(9) +
+    '　';
   let currentPanel,
     sending = false;
   function offer(value, label, consent) {
     if (closed || sending || !value.mayRequest || config.continuation !== true)
       return;
-    if (config.textWindow && (!config.started || config.attempts >= 3)) return;
+    if (
+      config.textWindow &&
+      (!config.started || config.attempts >= config.limit)
+    )
+      return;
     // Story notes builds its own heading after the user opens the input form.
     balanceLabel ??= doc.querySelector('[data-novelight-ai-review-host] > h2');
     currentPanel?.remove();
@@ -171,7 +183,7 @@
       label +
       '　承認済みの合成入力をOpenAIに送信します。予約上限250円。' +
       (image
-        ? '画像1枚。審査拒否時にも課金される場合があります。'
+        ? '画像1枚。$0.16384は審査基準で、請求上限ではありません。審査拒否時にも課金される場合があります。'
         : 'テキスト1件。') +
       '自動保存・再送なし。';
     el('p', warning, panel);
@@ -206,23 +218,28 @@
         if (
           !Number.isSafeInteger(result.remainingNanoUsd) ||
           result.remainingNanoUsd < 0 ||
-          result.remainingNanoUsd >= 824468322
+          !Number.isSafeInteger(config.remaining) ||
+          result.remainingNanoUsd >= config.remaining
         )
           deny();
         if (config.textWindow) {
           if (
-            config.attempts !== 2 ||
-            result.attempts !== 3 ||
-            result.remainingNanoUsd >= 822300212 ||
-            typeof result.display !== 'string' ||
-            !result.display.trim()
+            !Number.isSafeInteger(config.limit) ||
+            !Number.isSafeInteger(config.attempts) ||
+            result.attempts !== config.attempts + 1 ||
+            result.attempts > config.limit ||
+            !Number.isSafeInteger(config.floor) ||
+            result.remainingNanoUsd < config.floor ||
+            (!image &&
+              (typeof result.display !== 'string' || !result.display.trim()))
           )
             deny();
           if (balanceLabel)
             balanceLabel.textContent =
               '本人限定　残予算 $' + (result.remainingNanoUsd / 1e9).toFixed(9);
+          config.remaining = result.remainingNanoUsd;
           config.attempts = result.attempts;
-          counter.textContent = '　精算済み ' + result.attempts + '/3　';
+          counter.textContent = usageLabel();
         }
         output.textContent =
           '精算後の残予算 $' +
@@ -386,7 +403,7 @@
       if (!config.started) {
         const start = el(
           'button',
-          '本人試験を再開（作品分析のみ・残り1回・最長60分）',
+          (config.imageOnly ? '画像' : 'テキスト') + 'の本人限定利用を開始',
           bar
         );
         start.type = 'button';
@@ -397,7 +414,7 @@
             start.disabled ||
             closed ||
             !w.confirm(
-              '本人限定の利用を再開します。開始後の延長はできません。生成には毎回確認が必要です。'
+              '承認された条件で本人限定の利用を開始します。開始後の延長はできません。生成には毎回確認が必要です。'
             )
           )
             return;
@@ -411,8 +428,7 @@
               '　開始状態を確認できません。再送せず、画面を更新してください。';
           }
         };
-      } else
-        counter = el('span', '　精算済み ' + config.attempts + '/3　', bar);
+      } else counter = el('span', usageLabel(), bar);
     }
     if (page) {
       w.document.querySelectorAll('button').forEach((button) => {

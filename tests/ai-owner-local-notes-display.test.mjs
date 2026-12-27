@@ -68,6 +68,9 @@ test('story notes shows the settled response even without a shared balance label
             textWindow: true,
             continuation: true,
             started: true,
+            limit: 5,
+            remaining: 822300212,
+            floor: 0,
             attempts: 2
           });
         }
@@ -96,7 +99,7 @@ test('story notes shows the settled response even without a shared balance label
     );
     const click = button.onclick({ isTrusted: true });
     await entered.promise;
-    assert.ok(nodes.some((n) => n.textContent.includes('精算済み 2/3')));
+    assert.ok(nodes.some((n) => n.textContent.includes('精算済み 2/5')));
     assert.ok(!nodes.some((n) => n.textContent.includes('mock analysis')));
     if (heading) assert.equal(heading.textContent, 'initial');
     await button.onclick({ isTrusted: true });
@@ -104,7 +107,7 @@ test('story notes shows the settled response even without a shared balance label
     await click;
     assert.equal(calls, 1);
     assert.ok(nodes.some((n) => n.textContent.includes('mock analysis')));
-    assert.ok(nodes.some((n) => n.textContent.includes('精算済み 3/3')));
+    assert.ok(nodes.some((n) => n.textContent.includes('精算済み 3/5')));
     if (heading) assert.ok(heading.textContent.includes('0.821992212'));
     assert.equal(button.disabled, true);
   }
