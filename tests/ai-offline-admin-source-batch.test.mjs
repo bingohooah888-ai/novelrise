@@ -209,7 +209,7 @@ test('inquiry support uses reviewed ordinary passages', async () => {
       items: [{ key: 'publishing', part: 'summary', index: 0 }]
     })
   };
-  const result = await prepared.review(response, 'posting');
+  const result = await prepared.review(response, '投稿');
   assert.equal(result.requiresHumanReview, true);
   assert.equal(result.category, 'posting');
   state.category = '個人情報の開示・利用目的通知';
@@ -237,10 +237,7 @@ test('incident counts recorded thumbnail failures', async () => {
     requestHash: prepared.requestHash,
     modelText: '{"keys":["thumbnail-render:render_failed"]}'
   };
-  const result = await prepared.review(
-    response,
-    'thumbnail-render:render_failed'
-  );
+  const result = await prepared.review(response, 'サムネイルの描画失敗');
   assert.equal(result.scope, 'recorded_thumbnail_failures_only');
   assert.equal(result.rootCauseVerified, false);
   state.count++;
@@ -321,7 +318,7 @@ test('KPI uses adjacent complete JST windows', async () => {
     requestHash: prepared.requestHash,
     modelText: '{"metrics":["newUsers"]}'
   };
-  const checked = await prepared.review(response, 'newUsers');
+  const checked = await prepared.review(response, '新規登録');
   assert.equal(checked.statisticalAnomalyVerified, false);
   assert.equal(checked.scope, 'registrations_and_episode_pageviews_only');
   await assert.rejects(

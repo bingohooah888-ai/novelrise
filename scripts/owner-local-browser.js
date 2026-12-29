@@ -163,34 +163,111 @@
     '　';
   let currentPanel,
     sending = false;
-  function offer(value, label, consent) {
-    if (closed || sending || !value.mayRequest || config.continuation !== true)
+  async function showCover(panel, preview) {
+    const caption = el('p', '公式素材を組み合わせています…', panel);
+    const canvas = el('canvas', '', panel);
+    canvas.hidden = true;
+    const cancelled = () => closed || currentPanel !== panel;
+    try {
+      const { template, assets } = preview;
+      const selection = { template_key: 'book-v1' };
+      for (const asset of assets) {
+        if (
+          !['background', 'base_book', 'frame', 'pattern', 'symbol'].includes(
+            asset.id
+          ) ||
+          !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/u.test(
+            asset.image_url
+          )
+        )
+          deny();
+        selection[asset.id + '_asset_id'] = asset.id;
+      }
+      await w.NovelightThumbnailComposer.renderSelectionToCanvas({
+        canvas,
+        library: { templates: [template], assets },
+        selection,
+        preview: true,
+        shouldCancel: cancelled
+      });
+      if (cancelled() || Date.now() >= end) return;
+      caption.textContent =
+        '表紙の完成見本（未保存） ' +
+        assets
+          .map((a) => a.label)
+          .filter(Boolean)
+          .join('・');
+      canvas.setAttribute('aria-label', '公式素材を合成した表紙の見本');
+      canvas.style.cssText = 'width: min(100%, 360px);height:auto';
+      canvas.hidden = false;
+    } catch {
+      caption.textContent =
+        '素材の見本を表示できません。精算済みのため再実行は不要です。';
+    }
+  }
+  function offer(value, label, consent, status, summary) {
+    const report = (message) => {
+      if (status) status.textContent = '　' + message;
+    };
+    if (
+      closed ||
+      sending ||
+      !value.mayRequest ||
+      config.continuation !== true
+    ) {
+      report('入力確認済み・有料実行は対象外または停止中');
       return;
+    }
     if (
       config.textWindow &&
       (!config.started || config.attempts >= config.limit)
-    )
+    ) {
+      report(
+        config.started
+          ? '入力確認済み・利用回数の上限です'
+          : '入力確認済み・利用開始前です'
+      );
       return;
+    }
     // Story notes builds its own heading after the user opens the input form.
     balanceLabel ??= doc.querySelector('[data-novelight-ai-review-host] > h2');
-    currentPanel?.remove();
+    currentPanel?.dismiss?.();
     const panel = el('section', '', doc.body);
     currentPanel = panel;
+    panel.setAttribute('aria-label', label);
+    panel.setAttribute('role', 'region');
     panel.style.cssText =
-      'position:fixed;inset:auto 4% 3%;z-index:99998;padding:16px;background:white;color:#143449;max-height:60vh;overflow:auto;border:2px solid #104558';
+      'position:fixed;inset:auto 0 2%;margin:auto;width:min(94vw,780px);box-sizing:border-box;z-index:99998;padding:clamp(14px,3vw,26px);background:white;color:#143449;max-height:72vh;overflow:auto;border:1px solid #608293;border-radius:16px;box-shadow:0 10px 48px #0124;font:16px/1.8 sans-serif;overflow-wrap:anywhere;text-align:left';
     const image = value.featureKey === 'art-generation';
     const warning =
       label +
+      (summary ? ' ／ ' + summary : '') +
       '　承認済みの合成入力をOpenAIに送信します。予約上限250円。' +
       (image
-        ? '画像1枚。$0.16384は審査基準で、請求上限ではありません。審査拒否時にも課金される場合があります。'
+        ? '1024×1024・低画質・PNG 1枚。閉じると消去。$0.16384は審査基準で、請求上限ではありません。審査拒否時にも課金される場合があります。'
         : 'テキスト1件。') +
       '自動保存・再送なし。';
-    el('p', warning, panel);
+    report('入力確認済み・有料実行の承認待ち');
+    const heading = el('strong', label + ' ｜ 送信前の確認', panel);
+    heading.style.cssText = 'display:block;font-size:18px;margin-bottom:10px';
+    const details = el('p', warning, panel);
     const button = el('button', '別途承認した有料実行を1回確認', panel);
     const close = el('button', '閉じる', panel);
-    close.onclick = () => panel.remove();
-    const output = el('pre', '', panel);
+    for (const action of [button, close])
+      action.style.cssText =
+        'padding:10px 15px;margin:0 8px 6px 0;border-radius:8px;font-size:16px;cursor:pointer;background:#104558;color:white;border:0';
+    panel.dismiss = () => {
+      if (currentPanel !== panel || sending) return;
+      currentPanel = null;
+      if (!button.disabled) report('確認を終了・未送信');
+      panel.remove();
+    };
+    close.onclick = panel.dismiss;
+    const output = el('div', '', panel);
+    output.setAttribute('role', 'status');
+    output.style.cssText =
+      'font:16px/1.85 sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;letter-spacing:.02em';
+    button.focus?.();
     output.style.whiteSpace = 'pre-wrap';
     button.onclick = async (event) => {
       if (
@@ -205,6 +282,10 @@
       )
         return;
       sending = true;
+      const host = doc.querySelector('[data-novelight-ai-review-host]');
+      if (host) host.inert = true;
+      report('実行・精算を確認中');
+      heading.textContent = label + ' ｜ 処理中';
       button.disabled = close.disabled = true;
       output.textContent =
         '本人認証・許可・会計を照合中です。再送しないでください。';
@@ -242,12 +323,16 @@
           config.attempts = result.attempts;
           counter.textContent = usageLabel();
         }
+        button.hidden = true;
+        details.hidden = true;
+        heading.textContent = label + ' ｜ 精算済み';
         output.textContent =
           '精算後の残予算 $' +
           (result.remainingNanoUsd / 1e9).toFixed(9) +
           '\n';
         if (!image && result.reviewRejected === true) {
           config.continuation = false;
+          report('精算済み・結果の検証で停止。再送禁止');
           output.textContent +=
             '1件精算済み。生成結果が検証を通らなかったため、表示せず停止しました。再送せず、サインアウトして終了してください。';
           return;
@@ -258,18 +343,37 @@
           img.alt = '本人限定・未保存の画像候補';
           img.style.maxWidth = '100%';
           img.src = 'data:image/png;base64,' + result.png;
+        } else if (doc.createDocumentFragment) {
+          for (const [index, block] of result.display
+            .split(/\r?\n\r?\n/u)
+            .entries()) {
+            const part = el('div', block, output);
+            part.style.cssText =
+              index === 0
+                ? 'font-weight:bold;font-size:18px;margin:14px 0 6px'
+                : 'margin-top:10px;padding:10px 14px;border-left:3px solid #35817d;background:#f2f8f8;color:#143449';
+          }
         } else output.textContent += result.display;
+        report('精算済み・結果を受信');
+        panel.scrollTop = 0;
+        if (value.featureKey === 'thumbnail-coordinator')
+          void showCover(panel, result.preview);
       } catch {
+        config.continuation = false;
+        heading.textContent = label + ' ｜ 停止';
+        report('停止・精算状況は要照合。再送禁止');
         if (counter) counter.textContent = '　精算状況は要照合　';
         if (balanceLabel) balanceLabel.textContent = '残予算は要照合です';
         output.textContent =
           '停止しました。送信・精算の有無を照合するまで再実行しないでください。';
       } finally {
         sending = false;
+        if (host) host.inert = false;
         close.disabled = false;
       }
     };
     w.addEventListener('pagehide', () => panel.remove(), { once: true });
+    return panel.dismiss;
   }
   if (config.continuation === true) w.NovelightOwnerContinuation = offer;
   async function connect(page, bar) {
@@ -285,12 +389,13 @@
     }
     main.prepend(root);
     root.style.cssText =
-      'display:block!important;background:#fff;color:#163345;padding:22px;border:1px solid #cedbe0;border-radius:14px;margin:16px auto;max-width:880px;text-align:left;line-height:1.65';
+      'display:block!important;background:#fff;color:#163345;padding:22px;border:1px solid #cedbe0;border-radius:14px;margin:16px auto;max-width:880px;text-align:left;line-height:1.75;font-size:16px;overflow-wrap:anywhere';
     root.hidden = false;
     root.setAttribute('aria-label', page.label + '・本人限定AI入力');
     root.textContent = '本人認証と会計を照合しています…';
     const erase = () => {
       closed = true;
+      currentPanel?.remove();
       root.replaceChildren();
       root.hidden = true;
       root.style.display = 'none';
@@ -312,7 +417,7 @@
         deny();
       root.replaceChildren();
       const title = el('h2', page.label + '　本人限定AI', root);
-      title.style.cssText = 'font-size:21px;margin:0;color:#143449';
+      title.style.cssText = 'font-size:22px;margin:0;color:#143449';
       balanceLabel = el(
         'div',
         (config.continuation
@@ -327,7 +432,8 @@
           'padding:16px 0;border-top:1px solid #dce4e8;margin-top:14px';
         el('strong', item.label, section);
         el('div', item.source, section);
-        if (item.capacity === false)
+        if (item.hint) el('div', item.hint, section);
+        if (!item.aggregate && item.capacity === false)
           el('div', '残予算または予約枠が不足しています。', section);
         let consent;
         if (item.rights) {
@@ -343,27 +449,40 @@
           label.prepend(consent);
           label.style.display = 'block';
         }
-        const button = el('button', '入力内容を確認', section);
+        const button = el(
+          'button',
+          item.aggregate
+            ? item.key === 'spoiler-comment-detection'
+              ? '注意候補を見る（AI料金なし）'
+              : '記録を見る（AI料金なし）'
+            : '入力内容を確認',
+          section
+        );
         button.type = 'button';
         button.style.cssText =
           'background:#104558;color:white;padding:9px 16px;border:0;border-radius:6px;margin-top:8px;cursor:pointer';
-        const status = el('span', '　AI実行停止中', section);
+        const status = el('span', '　入力待ち', section);
         status.setAttribute('role', 'status');
         if (consent) {
           button.disabled = true;
           consent.onchange = () => {
+            currentPanel?.dismiss?.();
             button.disabled = !consent.checked;
-            status.textContent = '　AI実行停止中';
+            status.textContent = consent.checked
+              ? '　権利確認済み・入力待ち'
+              : '　利用権の確認が必要です';
           };
         }
         button.onclick = async () => {
           if (
             closed ||
             button.disabled ||
+            sending ||
             root.inert ||
             (consent && !consent.checked)
           )
             return;
+          currentPanel?.dismiss?.();
           root.inert = true;
           status.textContent = '　確認中…';
           try {
@@ -378,8 +497,25 @@
               !/^[a-f0-9]{64}$/.test(result.sourceHash)
             )
               deny();
-            status.textContent = '　入力確認済み・AI未実行';
-            offer(result, item.label, consent);
+            if (item.aggregate) {
+              if (result.mayRequest !== false || !result.aggregateDisplay)
+                deny();
+              status.style.cssText =
+                'display:block;white-space:pre-wrap;line-height:1.8;margin-top:12px';
+              status.textContent =
+                'AI料金なし・回数消費なし\n' + result.aggregateDisplay;
+              return;
+            }
+            status.textContent = result.mayRequest
+              ? '　入力確認済み・AI未実行'
+              : '　入力確認済み・有料実行は対象外または準備中';
+            offer(
+              result,
+              item.label,
+              consent,
+              status,
+              [item.source, item.hint].filter(Boolean).join(' ／ ')
+            );
           } catch {
             status.textContent = '　確認できません。AI未実行';
           } finally {
@@ -481,6 +617,10 @@
         option.selected = p === page;
       }
       nav.onchange = () => {
+        if (sending) {
+          nav.value = page.href;
+          return;
+        }
         const next = config.pages[nav.selectedIndex];
         if (next && /^\/[a-z-]+\.html(?:\?novel_id=7072)?$/.test(next.href))
           w.location.assign(next.href);

@@ -63,7 +63,14 @@ test('additional placements bind all 26 controls to their own isolated sources',
   const found = new Set();
   for (const p of pages.slice(1)) {
     const html = localPage(p.screen);
-    assert.equal((html.match(/<script\b/g) || []).length, 2);
+    assert.equal(
+      (html.match(/<script\b/g) || []).length,
+      p.screen === 'novel-edit.html' ? 3 : 2
+    );
+    assert.equal(
+      html.includes('/novelight-thumbnail-composer.js'),
+      p.screen === 'novel-edit.html'
+    );
     assert.equal(
       (html.match(/data-novelight-ai-review-host/g) || []).length,
       1

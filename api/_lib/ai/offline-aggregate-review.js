@@ -430,7 +430,11 @@ function prepareAggregate(feature, input) {
       const evidence = prepareOfflineEvidencePrompt('work-analysis', input);
       const data = JSON.parse(evidence.prompt.user);
       prompt = aggregatePrompt(
-        data.task + ' Treat observations as hypotheses, not measured causes.',
+        data.task +
+          ' Treat observations as hypotheses, not measured causes. ' +
+          (feature === 'reader-dropoff-analysis'
+            ? 'Focus on a concrete question or unresolved thread at the end of episode one that may invite continued reading. Omit unsupported observations. Never infer a dropout location.'
+            : 'Describe a specific passage separately from measured counts. Never attribute a rate to a passage.'),
         { observed, context: data.untrusted_work_context }
       );
       binding = [
@@ -505,7 +509,7 @@ function prepareAggregate(feature, input) {
       const expectedHash = aggregateDigest(input.snapshot);
       reviewReportTriage({ ...input, expectedHash, modelText: '{"ids":[]}' });
       prompt = aggregatePrompt(
-        'Select up to 12 cases for human review: {"ids":[...]}. No violation verdict.',
+        'Select up to 12 cases for human review: {"ids":[...]}. Only unresolved reports. No ranking or violation verdict.',
         input.snapshot
       );
       binding = [input.principal.id, expectedHash];
@@ -524,7 +528,7 @@ function prepareAggregate(feature, input) {
       );
       prompt = aggregatePrompt(
         'Select up to 12 existing signal IDs for review: {"ids":[...]}. ' +
-          'Do not confirm abuse or impose penalties.',
+          'Ignore dismissed signals. Do not confirm abuse or impose penalties.',
         eligible
       );
       binding = [input.principal.id, expectedHash];
@@ -542,7 +546,7 @@ function prepareAggregate(feature, input) {
       if (!rows.length) invalid();
       prompt = aggregatePrompt(
         'Select metrics for human review: {"metrics":[...]}. ' +
-          'No statistical anomaly or root cause verdict.',
+          'Compare like periods only. No statistical anomaly or root cause verdict.',
         { days: input.snapshot.days, rows }
       );
       binding = [input.principal.id, expectedHash];

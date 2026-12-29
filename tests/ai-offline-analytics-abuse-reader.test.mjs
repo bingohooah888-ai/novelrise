@@ -266,7 +266,7 @@ test('abuse reader uses admin allowlist and only bounded signal columns', async 
     requestHash: prepared.requestHash,
     modelText: JSON.stringify({ ids: [signal] })
   };
-  const result = await prepared.review(response, 'robotic_valid_read_burst');
+  const result = await prepared.review(response, '短時間への閲覧集中');
   assert.equal(result.abuseVerified, false);
   assert.equal(result.items[0].id, signal);
   status = 'confirmed';

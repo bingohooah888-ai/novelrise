@@ -40,6 +40,7 @@
   });
 
   const fields = Object.freeze({
+    comparison: '比較箇所',
     title: 'タイトル',
     summary: '候補の説明',
     evidence: '根拠の原文',
@@ -96,27 +97,72 @@
     reply: '返信案'
   });
 
+  const words = Object.freeze({
+    strength:'長所', pacing:'テンポ', structure:'構成', readability:'読みやすさ', viewpoint:'視点', point_of_view:'視点',
+    name:'名前', voice:'口調', ability:'能力', age:'年齢', relationship:'関係', character:'人物', location:'場所',
+    chronology:'時間の前後', time_span:'経過時間', possible_payoff:'回収の可能性', world:'世界観', timeline:'時系列',
+    event:'出来事', foreshadowing:'伏線', other:'その他', spelling:'誤字', repetition:'重複', continuity:'整合性',
+    format:'表記', clarity:'分かりやすさ', plot:'展開', theme:'主題', setting:'舞台', intro50:'50文字紹介',
+    social:'SNS用宣伝文', intro150:'150文字紹介', synopsis:'あらすじ', positive:'好意的な反応', concern:'気になる点', question:'質問',
+    topic:'話題', spoiler_candidate:'ネタバレの可能性', title:'タイトル', description:'あらすじ', genre:'ジャンル', tag:'タグ',
+    new_to_work:'この作品を初めて閲覧', returning_to_work:'この作品を再訪', author_all_works:'作者の全作品',
+    exposure_conversion_first_to_second:'第1話から第2話', first_to_second_continuation:'第2話への継続',
+    'book-v1':'本の表紙', background:'背景', base_book:'本体', pattern:'模様', frame:'枠', symbol:'シンボル',
+    new:'新規', active:'有効', confirmed:'確認済み', reviewing:'確認中', open:'未処理', pending:'保留中',
+    publishing:'公開手順', account:'アカウント', payment:'支払い', billing:'請求', spam:'迷惑行為', harassment:'嫌がらせ',
+    posting:'投稿', robotic_valid_read_burst:'短時間への閲覧集中',robotic_valid_read_timing:'閲覧間隔の偏り', scout_xp_integrity:'スカウト経験値の整合性',
+    uniqueVisitors:'訪問者数',episodePageviews:'本文閲覧数',registrations_and_episode_pageviews_only:'登録数と本文閲覧数',
+    recorded_thumbnail_failures_only:'記録済みの表紙障害', newUsers:'新規登録', readingUsers:'読書ユーザー', episodeViews:'本文閲覧', 'thumbnail-render:render_failed':'表紙の描画失敗'
+  });
+  const enumFields = new Set(['kind','group','perspective','field','layer','status','signalType','metric','category','scope','format','templateKey','key']);
   function add(parent, name, value) {
     if (!Object.hasOwn(fields, name)) return;
+    if (name === 'id' || name.endsWith('Id') || name === 'offset') return;
+    if (enumFields.has(name) && typeof value === 'string') {
+      if (name === 'key' && value.includes(':')) {
+        const [service, issue] = value.split(':');
+        const area = ({'admin-reports':'通報管理','admin-community':'交流管理','admin-trust-safety':'安全管理','admin-dashboard':'管理画面','thumbnail-render':'サムネイル'})[service];
+        const cause = ({'4xx':'リクエストエラー','5xx':'サーバーエラー',timeout:'時間切れ',render_failed:'描画失敗'})[issue];
+        value = typeof area === 'string' && typeof cause === 'string' ? area + 'の' + cause : 'その他の障害';
+      } else if (Object.hasOwn(words, value)) value = words[value];
+      else if (/^[a-zA-Z0-9_:-]+$/.test(value)) value = 'その他（要確認）';
+    }
     if (value === null) value = '未取得・表示対象外';
     if (typeof value !== 'string' && typeof value !== 'number') return;
     if (typeof value === 'number' && !Number.isFinite(value)) return;
     const line = parent.ownerDocument.createElement('p');
-    line.textContent = fields[name] + '：' + String(value);
+    if (name === 'draft' && typeof value === 'string') value += '（' + Array.from(value).length + '文字）';
+    line.textContent = (name === 'quote' && parent.compareEdit ? '修正前' : fields[name]) + '：' + String(value);
     parent.appendChild(line);
   }
 
   function addRecord(parent, row) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return;
-    for (const name of Object.keys(fields)) add(parent, name, row[name]);
+    for (const name of Object.keys(fields)) {
+      if (name === 'kind' && Object.hasOwn(labels, row.kind)) continue;
+      add(parent, name, row[name]);
+    }
+    if (parent.compareEdit && typeof row.quote === 'string' && typeof row.replacement === 'string') {
+      const before = Array.from(row.quote);
+      const after = Array.from(row.replacement);
+      let left = 0, end = 0;
+      const bound = Math.min(before.length, after.length);
+      while (left < bound && before[left] === after[left]) left++;
+      while (end < bound - left && before[before.length - end - 1] === after[after.length - end - 1]) end++;
+      const changed = (chars) => chars.slice(left, chars.length - end).join('') || '（なし）';
+      const change = parent.ownerDocument.createElement('p');
+      change.textContent = '変更範囲：' + changed(before) + ' → ' + changed(after);
+      parent.appendChild(change);
+    }
     if (typeof row.factKind === 'string') add(parent, 'kind', row.factKind);
-    if (typeof row.factKey === 'string') add(parent, 'key', row.factKey);
+    if (typeof row.factKey === 'string') add(parent, 'title', row.factKey);
     if (row.factPayload && typeof row.factPayload === 'object') {
       add(parent, 'summary', row.factPayload.summary);
       add(parent, 'evidence', row.factPayload.evidence);
     }
     if (Array.isArray(row.passages)) {
       for (const passage of row.passages.slice(0, 2)) {
+        add(parent, 'comparison', row.passages.indexOf(passage) + 1);
         addRecord(parent, passage);
       }
     }
@@ -178,19 +224,19 @@
       '確認用の候補です。確定判定・自動修正・送信・公開は行いません。';
     container.appendChild(notice);
     // Do not display arbitrary fields, credentials, hashes, HTML or URLs.
-    addRecord(container, result);
+    if (result.kind !== 'spoiler_warning_candidates') addRecord(container, result);
     const limits = {
       novel_bible_candidates: '作者が確認する候補です。正式設定への保存や自動確定はしません。',
       character_source_excerpts: '確認済みの既読話だけを参照します。',
       source_excerpts_only: '選択した既読範囲の原文抜粋です。',
       source_terms_only: '選択した既読範囲に登場する用語だけを示します。',
-      spoiler_warning_candidates: '内容の詳細は表示せず、コメントの注意候補だけを示します。',
+      spoiler_warning_candidates: '照合できた未読話の人物名との一致だけを確認します。飛ばした話も未読として扱います。',
       observed_aggregate_only: '露出経由の10秒閲覧記録です。属性や原因を推測しません。',
       art_generation_candidate: 'AI生成画像の候補です。権利・内容の確認後も自動公開しません。',
       work_analysis_candidates: '分析は原文に基づく確認候補であり、作品の評価点ではありません。',
       character_consistency_candidates: '2つの引用箇所を確認してください。矛盾の確定ではありません。',
       timeline_foreshadowing_candidates: '本文の記載順は物語内の時系列を証明しません。',
-      proposed_edits: '原文と修正案を比較してください。原稿には反映されません。',
+      proposed_edits: '人名・数値・口調・時制が保たれるか、原文と修正案を比較してください。原稿には反映されません。',
       prepublish_review_candidates: '公開を自動で止めることはありません。',
       promotion_drafts: '宣伝文案です。自動投稿は行いません。',
       analytics_review: '観測値と仮説は別です。原因は確定していません。',
@@ -199,13 +245,13 @@
       metadata_drafts: '実際のA/Bテストは開始しません。',
       comment_review_candidates: '選択された公開コメントのみを対象とします。',
       reply_draft: '返信は送信されていません。',
-      publishing_source_outline: '確認済み原文の抜粋です。新しい設定は追加しません。',
+      publishing_source_outline: '出版資料用に整理した確認済み原文の抜粋です。新しい設定は追加しません。',
       natural_search_evidence: '既存の検索順位を変更しません。',
       public_metadata_matches: '公開作品のメタデータに基づく候補です。',
       report_review_selection: '通報対象の違反を確定しません。',
       abuse_signal_review: '不正を確定せず、処分も行いません。',
       classification_review_candidates: '分類の変更は行いません。',
-      official_help_excerpts: '公式ヘルプ原文の抜粋です。',
+      official_help_excerpts: '公式ヘルプ原文の抜粋です。該当情報がない場合は公式窓口へ。',
       comment_moderation_candidates: '人が確認した抜粋だけの規約照合です。',
       policy_review_candidates: '人が確認した抜粋だけの規約照合です。',
       inquiry_review_draft: '匿名化済み抜粋に基づく参考情報です。返信は送信しません。',
@@ -250,7 +296,21 @@
       hasCollection = true;
       for (const row of result[key].slice(0, 12)) {
         const section = doc.createElement('section');
-        addRecord(section, row);
+        if (result.kind === 'spoiler_warning_candidates') {
+          if (displayedItems) continue;
+          const caution = doc.createElement('p');
+          caution.textContent = '未読の内容に触れる可能性のあるコメントがあります。内容は伏せています。';
+          section.appendChild(caution);
+        } else {
+          section.compareEdit = result.kind === 'proposed_edits';
+          if (result[key].length > 1 && row && typeof row === 'object') {
+            const marker = doc.createElement('h4');
+            marker.textContent = '【' + (displayedItems + 1) + '】' + (row?.passages ? ' 二つの原文を比較' : '');
+            section.appendChild(marker);
+          }
+          addRecord(section, row);
+        }
+        if (section.style) section.style.cssText = 'font-size:16px;line-height:1.8;padding:12px 16px;margin:12px 0;border-inline-start:3px solid #39817e;overflow-wrap:anywhere';
         if (section.childNodes.length) {
           section.setAttribute?.('data-novelight-ai-candidate', '');
           container.appendChild(section);
@@ -728,7 +788,7 @@
     'comment-summary': '確認対象の公開コメントを選択します。',
     'comment-reply-assistant': '返信したい公開コメントを1件選択します。',
     'author-growth-report': '期間を選択して作者全作品の継続記録を比較します。',
-    'publishing-preparation': '対象話から出版準備に使う原文を確認します。',
+    'publishing-preparation': '対象話から舞台・人物・筋・主題の根拠を出版資料用に抜き出します。',
     'natural-search-ai': '検索文、ジャンル、公式タグを指定します。',
     'discovery-assistant': '読みたい作品の条件を入力します。',
     'report-triage': '既存の未処理通報を確認します。処分は行いません。',
@@ -867,7 +927,7 @@
     for (const key of keys) {
       if (['reviewedBodyHash', 'ranges'].includes(key)) continue;
       const label = doc.createElement('label');
-      label.textContent = inputLabels[key];
+      label.textContent = ({ novelId: '作品', episodeIds: '対象の話（一覧の行を選択）', episodeId: '対象の話', commentId: '対象コメント', commentIds: '対象コメント' })[key] || inputLabels[key];
       if (label.style) {
         label.style.display = 'block';
         label.style.margin = '10px 0';
@@ -943,7 +1003,7 @@
     status.textContent = locked
       ? 'AI実行停止中'
       : planAllowed
-        ? '入力確認のみ。AI実行・送信は行いません。'
+        ? (doc.defaultView?.NovelightOwnerContinuation ? '対象を選んで入力を確認してください。確認だけでは課金されません。' : '入力確認のみ。AI実行・送信は行いません。')
         : '現在のプランでは分析機能の入力確認ができません。';
     section.appendChild(status);
 
@@ -987,17 +1047,30 @@
     validate.textContent = '入力内容を確認';
     styleControl(validate);
     let confirmationRevision = 0;
+    let dismiss;
+    const selectionSummary = () => Array.from(inputs, ([key, control]) => {
+      if (!control.multiple && key !== 'novelId' && key !== 'format') return '';
+      const options = Array.from(control.selectedOptions || []).filter((item) => item.value);
+      if (control.multiple) return (key === 'episodeIds' ? '対象の話' : '選択') + ' ' + options.length + '件' +
+        (options.length ? '（' + options.map((item) => item.textContent).join('、') + '）' : '');
+      return options.map((item) => item.textContent).join('');
+    }).filter(Boolean).join(' ／ ');
+    status.setAttribute?.('role', 'status');
     validate.addEventListener?.('click', async () => {
+      dismiss?.();
       const selection = read();
       status.textContent = selection
         ? '入力形式を確認しました。AIは実行していません。'
-        : '対象や入力内容を確認してください。';
+        : inputs.has('episodeIds') && !inputs.get('episodeIds').selectedOptions?.length ? '対象の話が未選択です。作品を選んだ後、話のタイトルを押してください。' : '対象や入力内容を確認してください。';
       if (!selection || typeof confirmInput !== 'function') return;
       const revision = ++confirmationRevision;
       validate.disabled = true;
       try {
-        await confirmInput(selection);
-        if (!invalidated && confirmationRevision === revision) status.textContent = '正式な認可経路と入力対象を確認しました。AIは実行していません。';
+        const offer = await confirmInput(selection);
+        if (!invalidated && confirmationRevision === revision) {
+          status.textContent = '正式な認可経路と入力対象を確認しました。AIは実行していません。';
+          if (typeof offer === 'function') dismiss = offer(status, selectionSummary());
+        }
       } catch {
         if (!invalidated && confirmationRevision === revision) {
           invalidate();
@@ -1006,16 +1079,14 @@
       } finally { if (!invalidated && confirmationRevision === revision) validate.disabled = false; }
     });
     section.appendChild(validate);
-    section.addEventListener?.('input', () => {
+    const changed = () => {
+      dismiss?.();
       confirmationRevision++;
       if (!blocked && !invalidated) validate.disabled = false;
-      status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。';
-    });
-    section.addEventListener?.('change', () => {
-      confirmationRevision++;
-      if (!blocked && !invalidated) validate.disabled = false;
-      status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。';
-    });
+      status.textContent = locked ? 'AI実行停止中' : '入力内容が変更されました。' + selectionSummary();
+    };
+    section.addEventListener?.('input', changed);
+    section.addEventListener?.('change', changed);
 
     // This is deliberately disabled in every caller, including test previews.
     // No submit event, provider, network, or result-delivery hook exists here.
@@ -1024,8 +1095,9 @@
     execute.disabled = true;
     execute.textContent = 'AI実行停止中';
     styleControl(execute);
-    section.appendChild(execute);
+    if (!section.ownerDocument.defaultView?.NovelightOwnerContinuation) section.appendChild(execute);
     function invalidate() {
+      dismiss?.();
       confirmationRevision++;
       invalidated = true;
       catalog = {};
@@ -1267,7 +1339,7 @@
             (secondary ? Object.hasOwn(value, 'selection') : JSON.stringify(value.selection) !== JSON.stringify(selection))) throw new Error('unavailable');
         const view = root.ownerDocument.defaultView;
         if (value.mayRequest === true && localNotes(view.location)) {
-          view.NovelightOwnerContinuation?.(value, feature);
+          return (status, summary) => view.NovelightOwnerContinuation?.(value, inputSpecs[feature][0], null, status, summary);
         }
       } finally {
         root.ownerDocument.defaultView.clearTimeout(timer);
@@ -2097,11 +2169,12 @@
       await verifyOperatorPanel(root, client, host, session);
       const doc = root.ownerDocument;
       const heading = doc.createElement('h2');
-      heading.textContent = host.localBalance
+      const localPaid = host.localBalance && typeof doc.defaultView?.NovelightOwnerContinuation === 'function';
+      heading.textContent = localPaid ? '本人限定　残予算 $' + host.localBalance : host.localBalance
         ? '本人限定・入力確認のみ　残予算 $' + host.localBalance + '（実行停止中）'
         : 'Staging限定・作者AI入力確認（実行停止中）';
       const notice = doc.createElement('p');
-      notice.textContent = '本人の作品・話・対象コメントの選択肢だけを確認します。AI実行・送信はできません。';
+      notice.textContent = localPaid ? '入力確認は無料です。有料実行の前に送信範囲と料金を確認できます。' : '本人の作品・話・対象コメントの選択肢だけを確認します。AI実行・送信はできません。';
       const open = doc.createElement('button');
       open.type = 'button';
       open.textContent = '認証を確認して入力欄を開く';

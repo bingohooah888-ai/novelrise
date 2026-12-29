@@ -84,6 +84,7 @@ function localSha(session = false, cover = false) {
       'api',
       'scripts',
       'novelight-ai-review-result.js',
+      'novelight-thumbnail-composer.js',
       'package.json',
       'package-lock.json'
     )

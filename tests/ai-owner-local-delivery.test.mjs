@@ -13,6 +13,8 @@ import {
   fixtureRequest
 } from '../scripts/owner-trial-fixtures.mjs';
 import {
+  readLocalAggregate,
+  isLocalAggregate,
   resolveLocalInput,
   ownerWindow,
   pages,
@@ -603,29 +605,99 @@ async function display(key, t) {
   assert.equal(button.disabled, true);
   return nodes.map((n) => n.textContent).join('\n');
 }
+const fixtureChecks = {
+  'report-triage': /迷惑行為/,
+  'abuse-analysis': /閲覧集中/,
+  'error-log-summary': /件数/,
+  'kpi-anomaly': /差/
+};
 assert.equal(keys.length, 32);
 assert.deepEqual(Object.keys(answers).sort(), [...keys].sort());
 for (const key of keys)
-  test('local mock settlement and display: ' + key, async () => {
-    const t = await exercise(key);
-    assert.ifError(t.error);
-    assert.deepEqual(t.events, [
-      'reserve',
-      'claim',
-      'generate',
-      'settle',
-      'reauthorize'
-    ]);
-    assert.deepEqual(t.audit, ['success']);
-    assert.equal(t.rows.length, 1);
-    assert.equal(t.result.remainingNanoUsd, base.remaining - 308000);
-    assert.equal(t.result.attempts, 1);
-    assert.ok(t.result.display.length > 0);
-    const screen = await display(key, t);
-    assert.ok(screen.includes(t.result.display));
-    assert.match(screen, /精算済み 1\/2/);
-    assert.match(screen, /0\.824160322/);
-  });
+  if (
+    [
+      'target-reader-analysis',
+      'author-growth-report',
+      'spoiler-comment-detection',
+      'report-triage',
+      'abuse-analysis',
+      'error-log-summary',
+      'kpi-anomaly'
+    ].includes(key)
+  ) {
+    test('scoped aggregate without a paid ticket: ' + key, async () => {
+      assert.equal(isLocalAggregate(key), true);
+      const access = ownerWindow(actor, identity.exp);
+      const state = continueBalance(base, actor, previous, []);
+      const { request, readers, auth } = await source(key, {
+        active: () => access.active()
+      });
+      const flow = createOfflineConnectedReview(readers).openSession(
+        request,
+        auth,
+        () => access.active()
+      );
+      let aggregateDisplay;
+      const digest = await access.prepare(
+        identity,
+        state,
+        request,
+        async () => {
+          const prepared = await flow.prepare();
+          const { requestHash } = prepared;
+          aggregateDisplay = await readLocalAggregate(flow, key, prepared);
+          return { requestHash, aggregateDisplay };
+        }
+      );
+      if (key === 'spoiler-comment-detection') {
+        assert.match(aggregateDisplay, /注意/);
+        assert.doesNotMatch(aggregateDisplay, /黒い王|コメントID|referenceId/);
+      } else if (fixtureChecks[key]) {
+        assert.match(aggregateDisplay, fixtureChecks[key]);
+      } else {
+        assert.match(
+          aggregateDisplay,
+          key === 'author-growth-report' ? /前回/ : /この作品を再訪/
+        );
+        assert.match(aggregateDisplay, /継続率/);
+      }
+      assert.throws(() => access.prepared(identity, state, key, digest));
+      assert.equal(state.remaining, base.remaining);
+    });
+  } else
+    test('local mock settlement and display: ' + key, async () => {
+      const t = await exercise(key);
+      assert.ifError(t.error);
+      assert.deepEqual(t.events, [
+        'reserve',
+        'claim',
+        'generate',
+        'settle',
+        'reauthorize'
+      ]);
+      assert.deepEqual(t.audit, ['success']);
+      assert.equal(t.rows.length, 1);
+      assert.equal(t.result.remainingNanoUsd, base.remaining - 308000);
+      assert.equal(t.result.attempts, 1);
+      assert.ok(t.result.display.length > 0);
+      const screen = await display(key, t);
+      assert.ok(screen.includes(t.result.display));
+      assert.doesNotMatch(
+        screen,
+        /素材ID：|話ID：|コメントID：|引用位置：|種別：\w+_/u
+      );
+      if (key === 'writing-assistant')
+        assert.match(
+          screen,
+          /修正前：[\s\S]+修正案：[\s\S]+変更範囲：.+ → .+/u
+        );
+      if (key === 'promotion-assistant')
+        assert.match(screen, /村と灯台の物語（7文字）/u);
+      if (key === 'character-consistency')
+        assert.match(screen, /比較箇所：1[\s\S]+比較箇所：2/u);
+      assert.match(screen, /精算済み 1\/2/);
+      assert.match(screen, /0\.824160322/);
+    });
 for (const [fault, code] of Object.entries({
   duplicate: 'AI_RESPONSE_DUPLICATE',
   quote: 'AI_RESPONSE_EVIDENCE_NOT_FOUND',
@@ -672,4 +744,92 @@ test('a rejection cannot publish an unconfirmed debit or cross a stop', async ()
   const access = ownerWindow(actor, identity.exp);
   assert.throws(() => checkLocalDelivery(result, access, () => false, false));
   assert.equal(access.active(), false);
+});
+
+test('only the authorized active official layers can enter the in-memory preview', async () => {
+  const { localCoverPreview } =
+    await import('../scripts/owner-local-execute.mjs');
+  const selections = [
+    'background',
+    'base_book',
+    'frame',
+    'symbol',
+    'pattern'
+  ].map((layer) => ({ layer, assetId: randomUUID() }));
+  const rows = selections.map(({ layer, assetId }) => ({
+    layer_type: layer,
+    id: assetId,
+    storage_path: 'official/' + assetId + '.png',
+    label: '公式素材'
+  }));
+  const client = {
+    supabaseUrl: STAGING,
+    from(table) {
+      assert.ok(
+        ['novel_thumbnail_templates', 'novel_thumbnail_assets'].includes(table)
+      );
+      return {
+        select() {
+          return this;
+        },
+        eq(k, v) {
+          assert.equal(v, k === 'template_key' ? 'book-v1' : 'active');
+          return this;
+        },
+        in(k, ids) {
+          assert.deepEqual(
+            ids,
+            rows.map((r) => r.id)
+          );
+          return this;
+        },
+        abortSignal() {
+          return this;
+        },
+        maybeSingle() {
+          return {
+            data: {
+              template_key: 'book-v1',
+              canvas_width: 1086,
+              canvas_height: 1448
+            }
+          };
+        },
+        data: rows
+      };
+    }
+  };
+  const result = {
+    kind: 'official_material_candidates',
+    templateKey: 'book-v1',
+    selections
+  };
+  let requests = 0;
+  const read = () =>
+    localCoverPreview(
+      client,
+      result,
+      new globalThis.AbortController().signal,
+      async (url, options) => {
+        assert.ok(
+          url.startsWith(
+            STAGING + '/storage/v1/object/public/novel-thumbnails/official/'
+          )
+        );
+        assert.equal(options.redirect, 'error');
+        requests++;
+        return new globalThis.Response('img', {
+          headers: { 'content-type': 'image/png', 'content-length': '3' }
+        });
+      }
+    );
+  const preview = await read();
+  assert.equal(preview.assets.length, 5);
+  assert.equal(preview.assets[0].image_url, 'data:image/png;base64,aW1n');
+  assert.equal(JSON.stringify(preview).includes(rows[0].id), false);
+  rows[0].storage_path = 'official/../../private.png';
+  assert.equal(await read(), null);
+  rows.pop();
+  assert.equal(await read(), null);
+  assert.equal(requests, 5);
 });

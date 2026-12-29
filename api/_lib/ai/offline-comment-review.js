@@ -169,13 +169,12 @@ function spoilerSources(input) {
     now: input.now
   });
   // A later read cannot establish that all earlier episodes were read.
-  // Only references beyond the highest verified read are flagged here.
+  // Supplied references in skipped episodes must remain protected too.
   const orders = context.episodes.map((episode) => episode.order);
   if (!orders.every(Number.isSafeInteger)) invalid();
   if (!orders.length) {
     return { source: new Map(), ref: new Map(), noRead: true };
   }
-  const maxRead = Math.max(...orders);
   const source = new Map();
   for (const row of comments) {
     exactFields(row, ['id', 'novelId', 'body', 'visible']);
@@ -209,7 +208,7 @@ function spoilerSources(input) {
       invalid();
     }
     if (!Number.isSafeInteger(episode.order_index)) invalid();
-    if (!completed.has(episodeId) && episode.order_index > maxRead) {
+    if (!completed.has(episodeId)) {
       // A name already present in a supplied read episode is not future-only.
       if (readEpisodes.some((row) => row.content.includes(term))) continue;
       ref.set(refId, term);
@@ -269,7 +268,7 @@ function prepareComment(feature, input) {
         'No plot details or automatic actions.',
       user: JSON.stringify({
         task:
-          'Each pair is an exact term match already checked against a later episode. ' +
+          'Each pair is an exact term match already checked against an unread episode. ' +
           'Copy every supplied pair once, in order, up to 12, for human review only. ' +
           'Never invent or recombine IDs. Return an empty items array only for empty input. ' +
           'Return {"items":[{"commentId":"...","referenceId":"..."}]}.',
@@ -316,13 +315,13 @@ function prepareComment(feature, input) {
     if (input.commentIds.length > 12) invalid();
     selected = input.commentIds.map(authorCommentId);
     instruction =
-      'Select up to 12 review candidates, not confirmed sentiment. ' +
+      'Select up to 12 review candidates, not confirmed sentiment. Preserve negation. Avoid guessing sarcasm or majority views. ' +
       'Return {"items":[{"kind":"positive|concern|question|topic|spoiler_candidate",' +
       '"commentId":"...","offset":0,"quote":"exact text, max 160"}]}.';
   } else if (feature === 'comment-reply-assistant') {
     selected = [authorCommentId(input.commentId)];
     instruction =
-      'Draft one respectful reply for author review. ' +
+      'Draft one respectful reply for author review. Use concise Japanese. Address the question first. No future events, promises or invented details. ' +
       'Return {"reply":"draft, max 1000 characters"}. Do not send.';
   } else {
     invalid();

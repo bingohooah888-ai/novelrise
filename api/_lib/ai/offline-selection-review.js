@@ -324,6 +324,7 @@ function prepareSelection(feature, input) {
     review = (modelText) =>
       reviewNaturalSearch({ ...input, expectedHash, modelText });
     review('{"items":[]}');
+    task += ' Match explicit query constraints before softer preferences.';
     data = input.snapshot;
   } else if (feature === 'discovery-assistant') {
     const query = text(input.query, 160);
@@ -331,6 +332,8 @@ function prepareSelection(feature, input) {
     review = (modelText) =>
       reviewDiscoverySelection({ ...input, expectedHash, modelText });
     review('{"items":[]}');
+    task +=
+      ' Show different relevant themes through exact excerpts, without reordering works.';
     data = { query, rows: input.rows };
   } else if (feature === 'thumbnail-coordinator') {
     assertAiWorkAccess({
@@ -391,7 +394,7 @@ function prepareSelection(feature, input) {
     };
     task =
       'Choose supplied official asset IDs, one per layer. ' +
-      'Background and base_book are mandatory. ' +
+      'Match theme using supplied labels. Prefer complementary motifs over duplicates. Background and base_book are mandatory. ' +
       'Return {"templateKey":"...","selections":[{"layer":"...","assetId":"..."}]}.';
   } else if (feature === 'classification-anomaly') {
     const snapshot = input.snapshot;
@@ -406,7 +409,7 @@ function prepareSelection(feature, input) {
       genres: snapshot.genres
     };
     task =
-      'Select up to 3 alternative allowed genres as review candidates. ' +
+      'Select up to 3 alternative allowed genres as review candidates. Omit ambiguous overlaps with the current genre. ' +
       'Return {"items":[{"genre":"...","field":"title|description","quote":"..."}]}. ' +
       'Quote exact supplied metadata; never change classification.';
   } else if (
@@ -432,7 +435,7 @@ function prepareSelection(feature, input) {
       task =
         'Select up to 5 official passages. Return ' +
         '{"items":[{"key":"...","part":"summary|point","index":0}]}. ' +
-        'Never invent an answer, price or promise.';
+        'Use an empty list if no passage answers the question. Never invent an answer, price or promise.';
     } else {
       const snapshot = input.snapshot;
       const expectedHash = selectionDigest(snapshot);
@@ -454,7 +457,7 @@ function prepareSelection(feature, input) {
       task =
         'Choose an allowed category and up to 5 official passages. Return ' +
         '{"category":"...","items":[{"key":"...","part":"summary|point","index":0}]}. ' +
-        'No promise or send command.';
+        'Do not reconstruct redacted information. No promise or send command.';
     }
   } else {
     invalid();

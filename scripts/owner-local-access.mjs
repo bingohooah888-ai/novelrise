@@ -1,7 +1,7 @@
 // No credentials or grants in the browser. The page chooses a key, never a reader or target.
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { catalog, ownerRequest } from './owner-trial-hub.mjs';
+import { catalog, ownerRequest, ownerReviewText } from './owner-trial-hub.mjs';
 import {
   fixtureRequest,
   fixtureSource,
@@ -16,6 +16,91 @@ import { checkContinuation } from './owner-local-budget.mjs';
 
 const guard = (value) => {
   if (!value) throw Error('LOCAL_ACCESS_DENIED');
+};
+// These contracts only echo fixed selectors or prevalidated pairs. Use the same scoped readers,
+// snapshot hash and output validators without a provider or paid ticket.
+const aggregateSelectors = new Map([
+  ['report-triage', (data) => ({ ids: data.slice(0, 12).map((r) => r.id) })],
+  ['abuse-analysis', (data) => ({ ids: data.slice(0, 12).map((r) => r.id) })],
+  [
+    'error-log-summary',
+    (data) => ({
+      keys: data.counts
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5)
+        .map((r) => r.key)
+    })
+  ],
+  ['kpi-anomaly', (data) => ({ metrics: data.rows.map((r) => r.metric) })],
+  [
+    'spoiler-comment-detection',
+    (_, input) => ({ items: input.untrusted_candidates.slice(0, 12) })
+  ],
+  ['target-reader-analysis', { groups: ['new_to_work', 'returning_to_work'] }],
+  ['author-growth-report', { metric: 'first_to_second_continuation' }]
+]);
+export const isLocalAggregate = (key) => aggregateSelectors.has(key);
+export async function readLocalAggregate(flow, key, { requestHash, prompt }) {
+  guard(isLocalAggregate(key));
+  const input = JSON.parse(prompt.user);
+  const select = aggregateSelectors.get(key);
+  const selection =
+    typeof select === 'function' ? select(input.untrusted_data, input) : select;
+  const envelope = await flow.review({
+    requestHash,
+    modelText: JSON.stringify(selection)
+  });
+  return ownerReviewText(key, envelope);
+}
+const hints = {
+  'writing-assistant': '原文と推敲案を比較します。本文は変更しません。',
+  'prepublish-check':
+    '誤記や重複の候補を投稿前に確認します。投稿を止める判定はしません。',
+  'analytics-copilot':
+    '7日間の閲覧数と、第1話の表現についての仮説を分けて読みます。',
+  'reader-dropoff-analysis':
+    '7日間の継続記録と、第1話から続きを読みたくなる手掛かりを確認します。',
+  'target-reader-analysis':
+    '30日間の新規・再訪別の継続率を比較します。読者の属性は推測しません。',
+  'natural-search-ai': '「冒険」という条件に合う根拠を公開情報から探します。',
+  'discovery-assistant':
+    '「架空の門」を手掛かりに、候補の異なる魅力を公開情報で見比べます。',
+  'who-is-this-character': '既読の第1話から「凛」が登場する箇所を抜粋します。',
+  'spoiler-safe-recap':
+    '既読の第1話を原文順に振り返ります。飛ばした未読話は含みません。',
+  'spoiler-safe-glossary':
+    '既読の第1話で使われた用語と原文を対にして確認します。',
+  'thumbnail-coordinator':
+    '公式の背景や本、装飾を組み合わせた見本を確認します。画像生成や保存は行いません。',
+  'title-synopsis-ab':
+    '作品のタイトルとあらすじの候補を組ごとに比較します。公開テストは行いません。',
+  'comment-summary':
+    '公開コメント1件の反応を引用で整理します。読者全体の評価には使えません。',
+  'comment-reply-assistant':
+    '公開コメント1件への返信を下書きします。送信前にご自身で確認してください。',
+  'spoiler-comment-detection':
+    '既読の第1話を基準にコメント1件を照合し、未読の内容を伏せて注意を表示します。',
+  'author-growth-report':
+    '全作品の継続率を7日ごとに比較します。改善の証明には使えません。',
+  'comment-moderation':
+    '確認済みのコメント抜粋と規約を照合します。処分は前後の文脈も確認して判断してください。',
+  'report-triage':
+    '未処理・確認中の通報を取得順に最大12件表示します。優先順位は付けません。',
+  'abuse-analysis':
+    '有効・確認済みの兆候を取得順に最大12件表示します。処分は行いません。',
+  'classification-anomaly':
+    '現分類と候補を本文紹介の根拠で比較します。分類は変更しません。',
+  'policy-risk-review':
+    '確認済みの本文抜粋と条項を照合します。発言者と文脈も確認してください。',
+  'inquiry-assistant':
+    '匿名化した問い合わせから種別と案内の根拠を確認します。対応の確約や送信は行いません。',
+  'official-faq-assistant':
+    '「投稿」に関する公式ヘルプの該当箇所を抜粋します。',
+  'error-log-summary':
+    '1日分の障害を件数の多い順に最大5区分表示します。生ログは表示しません。',
+  'kpi-anomaly':
+    '7日間の指標を前期間と比較します。両期間とも50件以上の項目が対象です。',
+  'art-generation': '1024×1024・低画質・PNG 1枚。画面を閉じると見本は消えます。'
 };
 const notes = 'story-notes.html';
 const image = 'art-generation';
@@ -49,15 +134,24 @@ export function pageInputs(screen) {
     .filter((r) => r.screen === screen)
     .map(({ key, label, fixture }) => ({
       key,
-      label,
+      label:
+        {
+          'target-reader-analysis': '新規・再訪の継続率比較',
+          'author-growth-report': '作者全体の継続率推移',
+          'reader-dropoff-analysis': '第1話からの継続と見直し',
+          'kpi-anomaly': '主要指標の変動確認',
+          'error-log-summary': 'サムネイル障害の件数',
+          'spoiler-safe-glossary': '既読の用語と用例'
+        }[key] || label,
       fixture,
+      hint: hints[key],
       rights: key === image,
       source: fixture
         ? '隔離された合成データのみ'
         : key === image
           ? '青い花と灯台。架空の風景。'
           : key === 'thumbnail-coordinator'
-            ? '灯台のある村・book-v1（幻想）'
+            ? '灯台のある村・公式の表紙素材（幻想）'
             : key === 'title-synopsis-ab'
               ? '灯台のある村・作品情報'
               : '灯台のある村・第1話'
@@ -174,6 +268,10 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
             ])
           )
           .digest('hex');
+        if (isLocalAggregate(request.featureKey)) {
+          guard(result.aggregateDisplay);
+          return digest;
+        }
         pending = {
           key: request.featureKey,
           digest,
@@ -197,7 +295,7 @@ export async function prepareLocalInput(
   const row = screens.get(key);
   guard(active() && row);
   const check = () => guard(active());
-  let result;
+  let result, aggregateDisplay;
   const synthetic = row.fixture
     ? { actor: randomUUID(), binding: randomUUID(), nonce: randomUUID() }
     : undefined;
@@ -219,6 +317,11 @@ export async function prepareLocalInput(
     );
     try {
       result = await flow.prepare();
+      if (isLocalAggregate(key)) {
+        check();
+        await ctx.check();
+        aggregateDisplay = await readLocalAggregate(flow, key, result);
+      }
     } finally {
       flow.close();
     }
@@ -227,5 +330,9 @@ export async function prepareLocalInput(
   await ctx.check();
   await ctx.fixture();
   check();
-  return { requestHash: result.requestHash, synthetic };
+  return {
+    requestHash: result.requestHash,
+    synthetic,
+    ...(aggregateDisplay ? { aggregateDisplay } : {})
+  };
 }

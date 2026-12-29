@@ -555,7 +555,7 @@ const TASKS = Object.freeze({
   'work-analysis': {
     review: reviewWorkAnalysis,
     task:
-      'Select up to 8 strengths or improvement candidates. ' +
+      'Select up to 8 strengths or improvement candidates. Explain the effect of the quote and suggest a specific revision question if helpful. Avoid generic praise. ' +
       'kind: strength, pacing, structure, readability, viewpoint. Each item: kind, ' +
       OBSERVATION +
       ', ' +
@@ -564,7 +564,7 @@ const TASKS = Object.freeze({
   'character-consistency': {
     review: reviewCharacterConsistency,
     task:
-      'Select up to 6 possible character inconsistencies, not confirmed errors. ' +
+      'Select up to 6 possible character inconsistencies, not confirmed errors. Check identity, elapsed time and speaker first. ' +
       'kind: name, voice, ability, age, relationship. Each item: kind, ' +
       PAIR_FIELDS +
       ', ' +
@@ -574,7 +574,7 @@ const TASKS = Object.freeze({
     review: reviewTimelineForeshadowing,
     task:
       'Select up to 6 possible continuity or payoff candidates. ' +
-      'Text order is not story time. kind: chronology, location, time_span, possible_payoff. Each item: kind, ' +
+      'Separate explicit time anchors from possible payoff. Text order is not story time. kind: chronology, location, time_span, possible_payoff. Each item: kind, ' +
       PAIR_FIELDS +
       ', ' +
       OBSERVATION +
@@ -586,7 +586,7 @@ const TASKS = Object.freeze({
     single: true,
     task:
       'Propose up to 8 non-overlapping proofreading or expression edits that preserve the original meaning; never apply them. ' +
-      'Preserve ages, dates, times, relationships, events and settings. Do not infer corrections to these facts or resolve contradictions by choosing a new fact. ' +
+      'Preserve names, numbers, tense, voice, ages, dates, times, relationships, events and settings. Do not infer corrections to these facts or resolve contradictions by choosing a new fact. ' +
       'Omit edits whose meaning preservation is uncertain. replacement must be nonempty and different from quote. Each item: replacement (max 600), ' +
       QUOTE_FIELDS
   },
@@ -594,7 +594,7 @@ const TASKS = Object.freeze({
     review: reviewPrepublishIssues,
     single: true,
     task:
-      'Select up to 12 advisory issues, never block publishing. ' +
+      'Select up to 12 advisory issues, never block publishing. Distinguish deliberate dialogue repetition from typos. Give a short reason. ' +
       'kind: spelling, format, repetition, point_of_view, continuity. Each item: kind, ' +
       OBSERVATION +
       ', ' +
@@ -603,14 +603,14 @@ const TASKS = Object.freeze({
   'promotion-assistant': {
     review: reviewPromotionDraft,
     task:
-      'Draft up to 3 distinct promotions using the selected format and character limit. No invented sales, awards or reviews. Each item: draft, ' +
+      'Draft up to 3 distinct promotions using the selected format and character limit. Use different angles supported by the source. No invented sales, awards or reviews. Each item: draft, ' +
       QUOTE_FIELDS
   },
   'virtual-beta-reader': {
     review: reviewVirtualBetaReader,
     task:
       'Return exactly 3 hypothetical AI observations, one per perspective: pacing, character, clarity. ' +
-      'Not human sentiment. Each item: perspective, ' +
+      'Describe the reading experience at each passage. Not human sentiment. Each item: perspective, ' +
       OBSERVATION +
       ', ' +
       QUOTE_FIELDS
@@ -619,20 +619,20 @@ const TASKS = Object.freeze({
     review: reviewCharacterRecall,
     task:
       'Select up to 5 distinct passages showing the requested character. Each quote must contain characterName literally, even for an alias. ' +
-      'Prefer explicit identification or actions. Do not substitute another person, infer an alias or write a biography. Each item: ' +
+      'Use only read passages. Prefer explicit identification or actions. Do not substitute another person, infer an alias or write a biography. Each item: ' +
       QUOTE_FIELDS
   },
   'spoiler-safe-recap': {
     review: reviewRecapEvidence,
     task:
       'Select up to 5 distinct passages covering key events in reading order. Prefer explicit actions and outcomes. ' +
-      'Keep uncertainty intact; never turn speculation into fact. No paraphrase, invented transitions or future information. Each item: ' +
+      'Avoid repeated passages. Keep uncertainty intact; never turn speculation into fact. No paraphrase, invented transitions or future information. Each item: ' +
       QUOTE_FIELDS
   },
   'publishing-preparation': {
     review: reviewPublishingOutline,
     task:
-      'Select up to 12 excerpts for a publishing outline. ' +
+      'Select up to 12 excerpts for a publishing outline in chapter order. ' +
       'kind: plot (action/goal/event), character (identity/trait/relationship), setting (place/time/world), theme (an explicitly supported recurring idea/value). ' +
       'A clock discrepancy, timestamp or flashback alone is not a theme. Omit unsupported categories; no category quota. ' +
       'Do not invent publication success, rights guarantees or facts absent from the excerpt. Each item: kind, ' +
@@ -641,7 +641,7 @@ const TASKS = Object.freeze({
   'spoiler-safe-glossary': {
     review: reviewGlossaryEvidence,
     task:
-      'Select up to 10 distinct terms occurring in their exact read excerpt. No invented definitions. Each item: term (max 60), ' +
+      'Select up to 10 distinct terms occurring in their exact read excerpt. Prefer terms whose use is clear in context. No invented definitions. Each item: term (max 60), ' +
       QUOTE_FIELDS
   }
 });
@@ -668,7 +668,7 @@ function prepareEvidenceRequest(featureKey, input) {
         description: metadata.description
       },
       instruction:
-        'Draft up to 3 distinct title and synopsis alternatives. ' +
+        'Draft up to 3 distinct Japanese title and synopsis alternatives. Vary setting, goal or atmosphere only when supported. Keep test labels out of story claims. ' +
         'Return only JSON {"items":[{"title":"...","description":"..."}]}. ' +
         'Preserve the supplied premise, characters, goal and setting; change wording/emphasis only. ' +
         'Do not invent plot outcomes, romance, awards, sales, performance statistics or start an experiment.'
@@ -769,6 +769,7 @@ function prepareEvidenceRequest(featureKey, input) {
     ? task.task.replaceAll(QUOTE_FIELDS, RESOLVED_QUOTE_FIELDS)
     : task.task;
   const instruction =
+    'Write all free prose in natural Japanese. Preserve verbatim evidence, names, JSON keys and enum values. ' +
     taskInstruction +
     '. Return only JSON with an items array; no extra keys. ' +
     (resolved

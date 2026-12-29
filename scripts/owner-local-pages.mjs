@@ -15,7 +15,8 @@ import {
   pageInputs,
   resolveLocalInput,
   ownerWindow,
-  prepareLocalInput
+  prepareLocalInput,
+  isLocalAggregate
 } from './owner-local-access.mjs';
 import {
   catalog,
@@ -174,7 +175,8 @@ async function input(
   const paid = body?.action === 'confirm-paid';
   if (paid)
     ensure(
-      textRun &&
+      !isLocalAggregate(body.featureKey) &&
+        textRun &&
         continuationKey &&
         imageOnly === (body.featureKey === 'art-generation')
     );
@@ -308,7 +310,9 @@ async function input(
       screen: body.screen,
       inputs: pageInputs(body.screen).map((item) => ({
         ...item,
-        capacity: checkCapacity(ctx.state, item.key)
+        aggregate: isLocalAggregate(item.key),
+        capacity:
+          isLocalAggregate(item.key) || checkCapacity(ctx.state, item.key)
       })),
       remainingNanoUsd: ctx.state.remaining,
       aiEnabled: false
@@ -337,12 +341,34 @@ async function input(
       remainingNanoUsd: ctx.state.remaining
     };
   }
+  let aggregateDisplay;
   const sourceHash = await windowAccess.prepare(
     ctx.first,
     ctx.state,
     request,
-    () => prepareLocalInput(request, { ctx, nonce, service, active })
+    async () => {
+      const prepared = await prepareLocalInput(request, {
+        ctx,
+        nonce,
+        service,
+        active
+      });
+      aggregateDisplay = prepared.aggregateDisplay;
+      return prepared;
+    }
   );
+  if (isLocalAggregate(request.featureKey)) {
+    await ctx.check();
+    windowAccess.verify(ctx.first, ctx.state);
+    ensure(active() && aggregateDisplay);
+    return {
+      featureKey: request.featureKey,
+      sourceHash,
+      aiEnabled: false,
+      mayRequest: false,
+      aggregateDisplay
+    };
+  }
   const mayRequest = Boolean(
     continuationKey &&
     textRun?.permits(ctx.state, request.featureKey) &&
@@ -387,7 +413,11 @@ export function localPage(name) {
   );
   const html = template.replace(
     /<\/body>/i,
-    '<script src="/assets/vendor/supabase-js-2.112.3.js"></script><script src="/local-owner.js"></script></body>'
+    '<script src="/assets/vendor/supabase-js-2.112.3.js"></script>' +
+      (name === 'novel-edit.html'
+        ? '<script src="/novelight-thumbnail-composer.js"></script>'
+        : '') +
+      '<script src="/local-owner.js"></script></body>'
   );
   ensure(
     html.includes('data-novelight-ai-review-host') &&
@@ -426,6 +456,7 @@ function assets() {
         path !== 'local-owner.js' &&
         (!local ||
           path.endsWith('.css') ||
+          path === 'novelight-thumbnail-composer.js' ||
           path === 'assets/vendor/supabase-js-2.112.3.js')
       )
         files.set('/' + path, read(path));

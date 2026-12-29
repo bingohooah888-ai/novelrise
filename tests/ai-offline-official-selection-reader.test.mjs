@@ -218,7 +218,7 @@ test('official thumbnail reuses geometry, binds owner and current assets', async
       ]
     })
   };
-  const result = await prepared.review(response, 'asset-0');
+  const result = await prepared.review(response, '背景');
   assert.equal(result.selections.length, 2);
   state.templateRevision++;
   await assert.rejects(author.review(feature, selection, TOKEN, response));

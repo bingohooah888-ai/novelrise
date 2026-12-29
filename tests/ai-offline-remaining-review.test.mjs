@@ -198,6 +198,12 @@ test('spoiler review returns comment IDs without future story text', () => {
   const result = reviewSpoilerCommentCandidates(input);
   assert.deepEqual(result.items, [{ commentId: '11' }]);
   assert.ok(!JSON.stringify(result).includes('秘密'));
+  const skipped = reviewSpoilerCommentCandidates({
+    ...input,
+    episodes: [row, later, { ...row, id: 3, order_index: 3 }],
+    progress: { completedEpisodeIds: [1, 3] }
+  });
+  assert.deepEqual(skipped, result);
   assert.throws(() =>
     reviewSpoilerCommentCandidates({
       ...input,

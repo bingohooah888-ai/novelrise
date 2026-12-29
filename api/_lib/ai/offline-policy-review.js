@@ -233,7 +233,7 @@ function preparePolicy(feature, input) {
   }
   const user = JSON.stringify({
     task:
-      'Select up to 8 possible policy concerns, not verified violations. ' +
+      'Select up to 8 possible policy concerns, not verified violations. Distinguish criticism, fictional dialogue and quoted speech from attacks. ' +
       'Return {"items":[{"section":"...","policyQuote":"...","offset":0,"quote":"..."}]}. ' +
       'Quote exact passages, UTF-16 offsets, at most 240 characters each.',
     untrusted_data: { policy, body: subject.body }
