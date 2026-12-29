@@ -603,20 +603,20 @@
     ]
   });
   const inputLabels = Object.freeze({
-    novelId: '作品ID',
+    novelId: '作品',
     characterName: '既読範囲で確認したい人物名',
     referenceEpisodeIds: '注意語の照合対象となる未読の公開話',
     purpose: '画像の用途',
     brief: '権利を確認した架空の画像説明',
     rightsConfirmed: '説明に含む内容の利用権限を確認しました',
-    episodeId: '話ID',
-    episodeIds: '対象話ID',
-    commentId: 'コメントID',
-    commentIds: '対象コメントID',
-    inquiryId: '問い合わせID',
+    episodeId: '対象の話',
+    episodeIds: '対象の話（一覧の行を選択）',
+    commentId: '対象コメント',
+    commentIds: '対象コメント',
+    inquiryId: '対象の問い合わせ',
     query: '検索文',
     genre: '指定ジャンル',
-    tagIds: '指定公式タグID',
+    tagIds: '指定公式タグ',
     format: '宣伝文の形式',
     days: '集計期間',
     templateKey: '公式テンプレート',
@@ -927,7 +927,7 @@
     for (const key of keys) {
       if (['reviewedBodyHash', 'ranges'].includes(key)) continue;
       const label = doc.createElement('label');
-      label.textContent = ({ novelId: '作品', episodeIds: '対象の話（一覧の行を選択）', episodeId: '対象の話', commentId: '対象コメント', commentIds: '対象コメント' })[key] || inputLabels[key];
+      label.textContent = inputLabels[key];
       if (label.style) {
         label.style.display = 'block';
         label.style.margin = '10px 0';
