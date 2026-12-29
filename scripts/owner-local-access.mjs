@@ -12,6 +12,7 @@ import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-r
 import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
 import { LOCAL_DRAFT } from '../api/_lib/ai/prepublish-trial-provider.js';
 
+import { supportsGenre } from '../api/_lib/ai/offline-selection-review.js';
 import { checkContinuation } from './owner-local-budget.mjs';
 
 const guard = (value) => {
@@ -52,6 +53,48 @@ export async function readLocalAggregate(flow, key, { requestHash, prompt }) {
   });
   return ownerReviewText(key, envelope);
 }
+// Server only, after the authorized projection and before a payable handle.
+// Eligibility is about available material, never the expected model answer.
+export function insufficientMaterial(key, prompt) {
+  const {
+    untrusted_work_context: context,
+    untrusted_comments: comments,
+    untrusted_data: data
+  } = JSON.parse(prompt.user);
+  if (
+    key === 'character-consistency' &&
+    new Set(context.episodes.filter((e) => e.body.trim()).map((e) => e.id))
+      .size < 2
+  )
+    return '人物描写を比較するには、異なる2話以上が必要です。';
+  if (key === 'comment-summary' && comments.length < 2)
+    return '要約する公開コメントが2件未満です。原文をご確認ください。';
+  if (
+    key === 'discovery-assistant' &&
+    new Set(data.rows.map((row) => row.novelId)).size < 2
+  )
+    return '比較できる公開作品が2件未満です。';
+  if (
+    key === 'classification-anomaly' &&
+    !data.genres.some(
+      (genre) =>
+        genre !== data.genre &&
+        [data.title, data.description].some((field) =>
+          supportsGenre(genre, field)
+        )
+    )
+  )
+    return '別の分類を裏付ける明確な記載がありません。';
+  if (
+    key === 'who-is-this-character' &&
+    !context.episodes.some((e) => e.body.includes(context.characterName))
+  )
+    return '既読範囲に指定した人物名がありません。';
+  if (key === 'title-synopsis-ab' && !context.description.trim())
+    return '比較に使うあらすじがありません。';
+  return '';
+}
+
 const hints = {
   'writing-assistant': '原文と推敲案を比較します。本文は変更しません。',
   'prepublish-check':
@@ -268,6 +311,7 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
             ])
           )
           .digest('hex');
+        if (result.insufficient) return digest;
         if (isLocalAggregate(request.featureKey)) {
           guard(result.aggregateDisplay);
           return digest;
@@ -295,7 +339,7 @@ export async function prepareLocalInput(
   const row = screens.get(key);
   guard(active() && row);
   const check = () => guard(active());
-  let result, aggregateDisplay;
+  let result, aggregateDisplay, insufficient;
   const synthetic = row.fixture
     ? { actor: randomUUID(), binding: randomUUID(), nonce: randomUUID() }
     : undefined;
@@ -317,6 +361,7 @@ export async function prepareLocalInput(
     );
     try {
       result = await flow.prepare();
+      insufficient = insufficientMaterial(key, result.prompt);
       if (isLocalAggregate(key)) {
         check();
         await ctx.check();
@@ -333,6 +378,7 @@ export async function prepareLocalInput(
   return {
     requestHash: result.requestHash,
     synthetic,
+    ...(insufficient ? { insufficient } : {}),
     ...(aggregateDisplay ? { aggregateDisplay } : {})
   };
 }

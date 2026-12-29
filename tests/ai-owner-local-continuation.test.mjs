@@ -4,6 +4,7 @@ import {
   pages,
   pageInputs,
   resolveLocalInput,
+  insufficientMaterial,
   ownerWindow
 } from '../scripts/owner-local-access.mjs';
 import { localPage } from '../scripts/owner-local-pages.mjs';
@@ -46,6 +47,58 @@ const receipt = {
   responseId: 'resp_next'
 };
 const key = 'writing-assistant';
+test('insufficient material cannot leave a payable input or reuse the previous one', async () => {
+  const window = ownerWindow('owner', 5, () => 1000);
+  const featureKey = 'character-consistency';
+  const check = (k, data) =>
+    insufficientMaterial(k, { user: JSON.stringify(data) });
+  const episodes = [{ id: '1', body: '凛は門に立つ。' }];
+  const chars = () =>
+    check(featureKey, { untrusted_work_context: { episodes } });
+  const insufficient = chars();
+  assert.match(insufficient, /2話/);
+  episodes.push({ id: '2', body: '凛は門を出る。' });
+  assert.equal(chars(), '');
+  const prepare = (reason) =>
+    window.prepare(owner, base, { featureKey }, async () => ({
+      requestHash: 'a'.repeat(64),
+      insufficient: reason
+    }));
+  const old = await prepare('');
+  const next = await prepare(insufficient);
+  for (const digest of [old, next])
+    assert.throws(() => window.prepared(owner, base, featureKey, digest));
+  assert.ok(
+    check('comment-summary', { untrusted_comments: [{ body: '黒い王。' }] })
+  );
+  assert.equal(check('comment-summary', { untrusted_comments: [{}, {}] }), '');
+  assert.ok(
+    check('discovery-assistant', {
+      untrusted_data: { rows: [{ novelId: '1' }] }
+    })
+  );
+  assert.ok(
+    check('who-is-this-character', {
+      untrusted_work_context: { episodes, characterName: '空' }
+    })
+  );
+  assert.ok(
+    check('title-synopsis-ab', { untrusted_work_context: { description: ' ' } })
+  );
+  const data = {
+    title: '架空の門',
+    description: '凛が門へ向かう冒険。',
+    genre: '幻想',
+    genres: ['幻想', 'SF']
+  };
+  assert.ok(check('classification-anomaly', { untrusted_data: data }));
+  assert.equal(
+    check('classification-anomaly', {
+      untrusted_data: { ...data, title: '宇宙船の惑星探査' }
+    }),
+    ''
+  );
+});
 const row = {
   actor_id: 'owner',
   feature_key: key,

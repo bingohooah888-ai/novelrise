@@ -953,6 +953,10 @@
             { id: 'synopsis', label: 'あらすじ' },
             { id: 'social', label: 'SNS用宣伝文' }
           ];
+          if (feature === 'promotion-assistant' && localNotes(doc.defaultView?.location)) {
+            rows = rows.filter(row => row.id === 'intro50');
+            label.textContent = '宣伝文の形式（本人限定では50文字紹介のみ）';
+          }
         }
         populate(control, key, rows);
       } else if (key === 'privacyReviewed' || key === 'rightsConfirmed') {
@@ -1338,6 +1342,9 @@
             !/^[a-f0-9]{64}$/.test(value.sourceHash || '') ||
             (secondary ? Object.hasOwn(value, 'selection') : JSON.stringify(value.selection) !== JSON.stringify(selection))) throw new Error('unavailable');
         const view = root.ownerDocument.defaultView;
+        if (value.insufficient && value.mayRequest === false && localNotes(view.location)) {
+          return status => { status.textContent = 'AI未実行・料金なし。' + value.insufficient; };
+        }
         if (value.mayRequest === true && localNotes(view.location)) {
           return (status, summary) => view.NovelightOwnerContinuation?.(value, inputSpecs[feature][0], null, status, summary);
         }

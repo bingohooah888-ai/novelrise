@@ -341,7 +341,7 @@ async function input(
       remainingNanoUsd: ctx.state.remaining
     };
   }
-  let aggregateDisplay;
+  let aggregateDisplay, insufficient;
   const sourceHash = await windowAccess.prepare(
     ctx.first,
     ctx.state,
@@ -354,6 +354,7 @@ async function input(
         active
       });
       aggregateDisplay = prepared.aggregateDisplay;
+      insufficient = prepared.insufficient;
       return prepared;
     }
   );
@@ -367,6 +368,19 @@ async function input(
       aiEnabled: false,
       mayRequest: false,
       aggregateDisplay
+    };
+  }
+  if (insufficient) {
+    await ctx.check();
+    windowAccess.verify(ctx.first, ctx.state);
+    ensure(active());
+    return {
+      featureKey: request.featureKey,
+      sourceHash,
+      aiEnabled: false,
+      mayRequest: false,
+      insufficient,
+      ...(allowedInput(body) ? { selection: body.selection } : {})
     };
   }
   const mayRequest = Boolean(

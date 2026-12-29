@@ -497,6 +497,10 @@
               !/^[a-f0-9]{64}$/.test(result.sourceHash)
             )
               deny();
+            if (result.insufficient && result.mayRequest === false) {
+              status.textContent = 'AI未実行・料金なし。' + result.insufficient;
+              return;
+            }
             if (item.aggregate) {
               if (result.mayRequest !== false || !result.aggregateDisplay)
                 deny();

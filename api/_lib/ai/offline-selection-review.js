@@ -227,6 +227,37 @@ export function reviewNaturalSearch({ snapshot, expectedHash, modelText }) {
   return { ...result, kind: 'natural_search_evidence', rankingChanged: false };
 }
 
+// A catalog match proves eligibility, not relevance. Require an explicit
+// positive genre declaration or two independent, specific space-SF cues.
+// Check the whole field too: a model can cut the negation out of its quote.
+export function supportsGenre(genre, field, quote = field) {
+  if (
+    !field ||
+    !quote ||
+    !field.includes(quote) ||
+    genre === 'その他' ||
+    /ではな|ではあ|じゃな|でない|無縁|以外|否定|含まな|要素なし|を除|と違|抜き|[?？]|嘘|架空の例/u.test(
+      field
+    )
+  )
+    return false;
+  const explicit = field.split(/[\n。]/u).some((line) => {
+    const label = line.trim();
+    return (
+      quote.includes(label) &&
+      ['ジャンル：', 'ジャンル:', '分類：', '分類:'].some(
+        (prefix) => label === prefix + genre
+      )
+    );
+  });
+  return (
+    explicit ||
+    (genre === 'SF' &&
+      /宇宙船|探査船/u.test(quote) &&
+      /惑星探査|惑星を探査|ワープ航法/u.test(quote))
+  );
+}
+
 // The approved category catalog is supplied from the existing classification
 // rules, not invented by the model. Only metadata excerpts may be cited.
 export function reviewClassificationCandidate({
@@ -263,7 +294,9 @@ export function reviewClassificationCandidate({
     currentGenre: snapshot.genre,
     sourceHash: expectedHash,
     requiresHumanReview: true,
-    items
+    items: items.filter((item) =>
+      supportsGenre(item.genre, snapshot[item.field], item.quote)
+    )
   };
 }
 
@@ -409,7 +442,7 @@ function prepareSelection(feature, input) {
       genres: snapshot.genres
     };
     task =
-      'Select up to 3 alternative allowed genres as review candidates. Omit ambiguous overlaps with the current genre. ' +
+      'Default to {"items":[]}. Only cite explicit Japanese genre labels (ジャンル： or 分類： followed by the genre) or paired spacecraft and planet exploration evidence for SF. Never infer from generic adventure. Omit uncertain, negated or current genres. ' +
       'Return {"items":[{"genre":"...","field":"title|description","quote":"..."}]}. ' +
       'Quote exact supplied metadata; never change classification.';
   } else if (

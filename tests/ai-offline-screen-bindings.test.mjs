@@ -396,6 +396,26 @@ test('offline screen rejects an answer after selection changes', () => {
   assert.equal(resultRoot.childNodes.length, 0);
 });
 
+test('local notes offer only the permitted promotion format', () => {
+  for (const local of [true, false]) {
+    const { root, doc } = fixture();
+    if (local)
+      doc.defaultView.location = {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        port: '5000',
+        pathname: '/story-notes.html'
+      };
+    api.buildSelectionForm(root, 'promotion-assistant', {}, false);
+    const select = root.childNodes
+      .flatMap((row) => row.childNodes)
+      .find((row) => row.attributes['data-ai-field'] === 'format');
+    assert.deepEqual(
+      select.childNodes.map((option) => option.value).filter(Boolean),
+      local ? ['intro50'] : ['intro50', 'intro150', 'synopsis', 'social']
+    );
+  }
+});
 test('offline form snapshots only the current authorized choices', () => {
   const { root } = fixture();
   const catalog = {

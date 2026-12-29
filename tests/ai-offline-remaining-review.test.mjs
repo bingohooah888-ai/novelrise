@@ -69,6 +69,31 @@ test('classification candidates cite metadata and allowed genres only', () => {
   const result = reviewClassificationCandidate(request(snapshot, items(item)));
   assert.equal(result.requiresHumanReview, true);
   assert.equal(result.currentGenre, '幻想');
+  assert.deepEqual(result.items, []);
+  const review = (description, genre, quote) =>
+    reviewClassificationCandidate(
+      request(
+        {
+          ...snapshot,
+          description,
+          genres: ['幻想', 'SF', '恋愛', 'ミステリー']
+        },
+        items({ genre, quote, field: 'description' })
+      )
+    ).items;
+  for (const genre of ['恋愛', 'SF', 'ミステリー']) {
+    assert.deepEqual(review('凛が門へ向かう冒険。', genre, '冒険'), []);
+  }
+  assert.equal(review('宇宙船の惑星探査', 'SF', '宇宙船の惑星探査').length, 1);
+  assert.equal(review('ジャンル：恋愛。', '恋愛', 'ジャンル：恋愛').length, 1);
+  assert.deepEqual(
+    review('ジャンル：恋愛ではない。', '恋愛', 'ジャンル：恋愛'),
+    []
+  );
+  assert.deepEqual(
+    review('宇宙船の惑星探査ではない', 'SF', '宇宙船の惑星探査'),
+    []
+  );
   assert.throws(() =>
     reviewClassificationCandidate(
       request(snapshot, items({ ...item, genre: 'unknown' }))
