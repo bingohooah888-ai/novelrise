@@ -24,6 +24,11 @@ import {
   openOwnerInputs,
   ownerRequest
 } from './owner-trial-hub.mjs';
+import {
+  evaluationItems,
+  evaluationMode,
+  evaluationRequest
+} from './owner-local-evaluation.mjs';
 import { continueBalance, checkCapacity } from './owner-local-budget.mjs';
 import { checkCoverBalance } from './owner-trial-cover.mjs';
 
@@ -183,9 +188,11 @@ async function input(
   const request =
     start || access || listing || stop || paid
       ? null
-      : allowedInput(body)
-        ? body
-        : resolveLocalInput(body);
+      : evaluationMode
+        ? evaluationRequest(body, pageInputs(body.screen))
+        : allowedInput(body)
+          ? body
+          : resolveLocalInput(body);
   const client = createClient(STAGING, pub, {
     ...options,
     global: { ...options.global, headers: { Authorization: 'Bearer ' + token } }
@@ -308,7 +315,10 @@ async function input(
     windowAccess.verify(ctx.first, ctx.state);
     return {
       screen: body.screen,
-      inputs: pageInputs(body.screen).map((item) => ({
+      inputs: (evaluationMode
+        ? evaluationItems(pageInputs(body.screen))
+        : pageInputs(body.screen)
+      ).map((item) => ({
         ...item,
         aggregate: isLocalAggregate(item.key),
         capacity:
@@ -409,7 +419,10 @@ async function input(
 // Use the original page and its existing AI placement. Do not load shared
 // admin readers, write handlers, redirects, analytics or third-party scripts.
 export function localPage(name) {
-  ensure(pages.some((p) => p.screen === name) && name !== 'story-notes.html');
+  ensure(
+    pages.some((p) => p.screen === name) &&
+      (evaluationMode || name !== 'story-notes.html')
+  );
   // Accept only the repository templates' literal script delimiters.
   // Reject unexpected markup. CSP independently permits only the two
   // explicitly inserted external scripts on these read-only pages.
@@ -443,7 +456,8 @@ export function localPage(name) {
 function assets() {
   const files = new Map();
   for (const name of ['login.html', ...pages.map((p) => p.screen)]) {
-    const local = name !== 'login.html' && name !== 'story-notes.html';
+    const local =
+      name !== 'login.html' && (evaluationMode || name !== 'story-notes.html');
     const html = local
       ? localPage(name)
       : read(name)
@@ -495,6 +509,8 @@ function assets() {
 
 export async function serveOwnerPages(config) {
   const { service, ownerIdMatches, pub } = config;
+  if (evaluationMode)
+    ensure(!config.imageOnly && (!config.continuationKey || config.textRun));
   const draft = await service
     .from('novels')
     .select('user_id')
@@ -533,7 +549,7 @@ export async function serveOwnerPages(config) {
       const expiresAt = until();
       const nonce = randomUUID();
       const isolated = pages.some(
-        (p) => p.href === req.url && p.href !== notes
+        (p) => p.href === req.url && (evaluationMode || p.href !== notes)
       );
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
@@ -579,6 +595,7 @@ export async function serveOwnerPages(config) {
               supabasePublishableKey: pub,
               pages,
               continuation: !!config.continuationKey || !!textRun,
+              evaluationMode,
               storageId: preparation,
               textWindow: !!textRun,
               started: !!textRun?.end,

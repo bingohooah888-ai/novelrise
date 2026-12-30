@@ -390,6 +390,7 @@
     main.prepend(root);
     root.style.cssText =
       'display:block!important;background:#fff;color:#163345;padding:22px;border:1px solid #cedbe0;border-radius:14px;margin:16px auto;max-width:880px;text-align:left;line-height:1.75;font-size:16px;overflow-wrap:anywhere';
+    if (config.evaluationMode) root.style.gridColumn = '1 / -1';
     root.hidden = false;
     root.setAttribute('aria-label', page.label + '・本人限定AI入力');
     root.textContent = '本人認証と会計を照合しています…';
@@ -490,6 +491,7 @@
               action: 'prepare-input',
               screen: page.screen,
               featureKey: item.key,
+              ...(config.evaluationMode ? { sample: item.sample } : {}),
               ...(consent ? { rightsConfirmed: consent.checked } : {})
             });
             if (
@@ -629,7 +631,8 @@
         if (next && /^\/[a-z-]+\.html(?:\?novel_id=7072)?$/.test(next.href))
           w.location.assign(next.href);
       };
-      if (page.screen !== 'story-notes.html') void connect(page, bar);
+      if (config.evaluationMode || page.screen !== 'story-notes.html')
+        void connect(page, bar);
     }
     w.document.body.prepend(bar);
     w.setTimeout(exit, Math.max(0, end - Date.now()));

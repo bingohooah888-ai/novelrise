@@ -12,6 +12,11 @@ import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-r
 import { createOfflineArtReview } from '../api/_lib/ai/offline-art-review.js';
 import { LOCAL_DRAFT } from '../api/_lib/ai/prepublish-trial-provider.js';
 
+import {
+  evaluationMode,
+  evaluationSource,
+  readEvaluation
+} from './owner-local-evaluation.mjs';
 import { supportsGenre } from '../api/_lib/ai/offline-selection-review.js';
 import { checkContinuation } from './owner-local-budget.mjs';
 
@@ -274,6 +279,11 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
       verify(identity, state);
       guard(!busy && pending);
       const { key, digest } = pending;
+      const sample = pending.request.selection?.sample;
+      if (evaluationMode) {
+        guard(sample && !consumed.has(key + '#' + sample));
+        consumed.add(key + '#' + sample);
+      }
       pending = undefined;
       const hash = checkContinuation(
         grant,
@@ -296,6 +306,10 @@ export function ownerWindow(actor, expiresAt, now = Date.now) {
       busy = true;
       pending = undefined;
       try {
+        if (evaluationMode)
+          guard(
+            !consumed.has(request.featureKey + '#' + request.selection?.sample)
+          );
         const result = await read();
         verify(identity, state);
         guard(/^[a-f0-9]{64}$/.test(result.requestHash));
@@ -350,9 +364,28 @@ export async function prepareLocalInput(
     });
     result = await art.prepare(request.selection, nonce);
   } else {
-    const { readers, auth } = row.fixture
-      ? fixtureSource(key, await verifyFixtureAnchor(service), check, synthetic)
-      : { readers: { owner: ctx.owner }, auth: { token: nonce } };
+    const sample = evaluationMode
+      ? evaluationSource(await readEvaluation(service), request, check)
+      : null;
+    if (sample?.suppressed) {
+      await ctx.check();
+      await ctx.fixture();
+      check();
+      return {
+        requestHash: sample.requestHash,
+        aggregateDisplay: sample.suppressed
+      };
+    }
+    const { readers, auth } =
+      sample ||
+      (row.fixture
+        ? fixtureSource(
+            key,
+            await verifyFixtureAnchor(service),
+            check,
+            synthetic
+          )
+        : { readers: { owner: ctx.owner }, auth: { token: nonce } });
     check();
     const flow = createOfflineConnectedReview(readers).openSession(
       request,

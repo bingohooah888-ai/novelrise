@@ -1,6 +1,11 @@
 import { continuationBudget } from './owner-local-reservation.mjs';
 // Local host only. There is no HTTP handler and the input-only launcher has no
 // path to arm this host. A separate, current, service-owned scope is mandatory.
+import {
+  evaluationMode,
+  evaluationSource,
+  readEvaluation
+} from './owner-local-evaluation.mjs';
 import { fixtureRequest, fixtureSource } from './owner-trial-fixtures.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -192,14 +197,22 @@ export async function executeOwnerText({
       grant.prior_nano_usd === ctx.state.prior &&
       grant.remaining_nano_usd === ctx.state.remaining
   );
-  const { auth, readers } = fixtureRole(feature)
-    ? fixtureSource(
-        feature,
-        fixtureContents,
-        () => requireTrue(active()),
-        continuation?.synthetic
-      )
-    : { auth: { token: host.nonce }, readers: { owner: ctx.owner } };
+  const evaluation =
+    evaluationMode && continuation
+      ? evaluationSource(await readEvaluation(service, grant), request, () =>
+          requireTrue(active())
+        )
+      : null;
+  const { auth, readers } =
+    evaluation ||
+    (fixtureRole(feature)
+      ? fixtureSource(
+          feature,
+          fixtureContents,
+          () => requireTrue(active()),
+          continuation?.synthetic
+        )
+      : { auth: { token: host.nonce }, readers: { owner: ctx.owner } });
   const prepared = await createOfflineConnectedReview(readers).prepare(
     request,
     auth
@@ -268,6 +281,7 @@ export async function executeOwnerText({
           args.terminalReceiptRequired === true
       );
       await check();
+      if (evaluation) await readEvaluation(service, grant);
       requireTrue(
         localSha(session) === sha &&
           (await claim(scope)) &&
@@ -360,6 +374,7 @@ export async function executeOwnerText({
     });
     await pending;
     await check();
+    if (evaluation) await readEvaluation(service, grant);
     requireTrue(sent && recorder.receipt?.outcome === 'terminal_receipt');
     return result;
   } finally {
