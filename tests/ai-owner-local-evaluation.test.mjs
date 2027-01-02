@@ -1,3 +1,8 @@
+import { evaluationDispatch } from '../scripts/owner-trial-text.mjs';
+import {
+  TRIAL_TIMING,
+  TRIAL_MAX_INPUT_TOKENS
+} from '../api/_lib/ai/prepublish-trial.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -111,4 +116,135 @@ test('a different operator, session, or stopped window cannot prepare a dataset'
     })
   );
   assert.equal(reads, 0);
+});
+
+test('long evaluation: checks consume dispatch time only; timeout keeps claim and forbids repeats', async () => {
+  const key = 'character-consistency';
+  const req = request(items.find((i) => i.key === key && i.sample === 'F1+7'));
+  const quotes = ['ナギの瞳は琥珀色。', 'ナギの瞳は青色。'];
+  const db = {
+    community: { stats: [], catalog: [] },
+    F: {
+      episodes: [1, 7].map((id, i) => ({
+        id,
+        title: '街',
+        content: quotes[i].padEnd(i ? 3308 : 3434, '風')
+      }))
+    }
+  };
+  const { readers, auth } = evaluationSource(db, req, () => {});
+  const prep = await createOfflineConnectedReview(readers).prepare(req, auth);
+  assert.ok(Buffer.byteLength(prep.prompt.user) > 20000);
+  for (const delay of [19000, 20001, null]) {
+    let clock = Date.now(),
+      send = 0,
+      claim = 0,
+      settle = 0,
+      attempt;
+    const audit = [];
+    const mock = evaluationDispatch(
+      async () => {
+        assert.equal(claim, 1);
+        clock += delay === null ? TRIAL_TIMING.dispatchMs + 1 : 2000;
+      },
+      async (args) => {
+        attempt = args;
+        send++;
+        assert.equal(args.timeoutMs, 20000);
+        assert.equal(args.user, prep.prompt.user);
+        clock += delay;
+        return {
+          text: JSON.stringify({
+            items: [
+              {
+                kind: 'name',
+                first: { episodeId: '1', quote: quotes[0], offset: 0 },
+                second: { episodeId: '7', quote: quotes[1], offset: 0 },
+                observation: 'ナギの瞳の色の描写が異なります。'
+              }
+            ]
+          }),
+          terminal: true,
+          usage: { inputTokens: 6426, outputTokens: 800 }
+        };
+      }
+    );
+    const flow = createOfflineConnectedReview(readers, {
+      enabled: true,
+      externalProcessingApproved: true,
+      expectedSourceHash: prep.requestHash,
+      resolveScope: async () => ({
+        principal: { id: '11111111-1111-4111-8111-111111111111' },
+        workId: 7072,
+        revision: prep.requestHash
+      }),
+      now: () => clock,
+      timing: {
+        ...TRIAL_TIMING,
+        absoluteDeadlineMs: clock + TRIAL_TIMING.totalMs
+      },
+      budget: {
+        reserve: () => ({ id: 'mock' }),
+        claim: () => ++claim === 1,
+        settle: () => {
+          settle++;
+        }
+      },
+      audit: { record: (e) => audit.push(e.outcome) },
+      providers: { openai: mock },
+      routes: {
+        [key]: [
+          {
+            provider: 'openai',
+            model: 'gpt-5.6-luna',
+            timeoutMs: TRIAL_TIMING.providerMs,
+            maxInputTokens: TRIAL_MAX_INPUT_TOKENS,
+            maxOutputTokens: 4096,
+            inputMicrosPerMillion: 254100000,
+            outputMicrosPerMillion: 457380000,
+            priceValidUntil: new Date(clock + 600000).toISOString()
+          }
+        ]
+      }
+    });
+    const result = flow.execute(req, auth, {
+      operationId: '22222222-2222-4222-8222-222222222222',
+      isCurrent: () => true
+    });
+    if (delay === 19000) assert.ok(await result);
+    else await assert.rejects(result);
+    assert.equal(claim, 1);
+    assert.equal(settle, delay === 19000 ? 1 : 0);
+    assert.deepEqual(audit, [delay === 19000 ? 'success' : 'failed']);
+    await assert.rejects(mock.prepareDispatch(attempt), /OWNER_TEXT_STOP/);
+    if (attempt) assert.throws(() => mock.generate(attempt), /OWNER_TEXT_STOP/);
+    assert.equal(send, delay === null ? 0 : 1);
+  }
+});
+
+test('a failed check or changed text cannot reuse an evaluation dispatch', async () => {
+  const args = {
+    requestId: 'fixed',
+    dispatchDeadlineMs: Date.now() + 15000,
+    user: '承認した入力'
+  };
+  let sent = 0;
+  for (const denied of [true, false]) {
+    const mock = evaluationDispatch(
+      async () => {
+        if (denied) throw Error('STOP');
+      },
+      () => sent++
+    );
+    assert.throws(() => mock.generate(args), /OWNER_TEXT_STOP/);
+    if (denied) await assert.rejects(mock.prepareDispatch(args), /STOP/);
+    else await mock.prepareDispatch(args);
+    assert.throws(
+      () => mock.generate({ ...args, user: '変更' }),
+      /OWNER_TEXT_STOP/
+    );
+    assert.throws(() => mock.generate(args), /OWNER_TEXT_STOP/);
+    await assert.rejects(mock.prepareDispatch(args), /OWNER_TEXT_STOP/);
+  }
+  assert.equal(sent, 0);
 });

@@ -135,6 +135,37 @@ export function checkWindow(grant, feature, sha, now) {
   return ownerRequest(feature);
 }
 
+// The router bounds prepareDispatch after claim, before the provider clock.
+// A failed, expired or consumed check must never arm another send.
+export function evaluationDispatch(check, generate) {
+  let checked = false,
+    ready = null;
+  return {
+    async prepareDispatch(args) {
+      requireTrue(!checked);
+      checked = true;
+      await check(args);
+      requireTrue(
+        !args.signal?.aborted && Date.now() < args.dispatchDeadlineMs
+      );
+      ready = { ...args };
+    },
+    generate(args) {
+      const pinned = ready;
+      ready = null;
+      requireTrue(
+        !!pinned &&
+          isDeepStrictEqual(args, {
+            ...pinned,
+            timeoutMs: args.timeoutMs,
+            dispatchDeadlineMs: args.dispatchDeadlineMs
+          })
+      );
+      return generate(args);
+    }
+  };
+}
+
 export async function executeOwnerText({
   service,
   feature,
@@ -242,12 +273,18 @@ export async function executeOwnerText({
     scope,
     serviceClient: service
   });
+  let phase = 'authorization',
+    failurePhase,
+    sentAt,
+    transport,
+    httpStatus;
   let pending = Promise.resolve(),
     sent = false;
   const provider = createTrialOpenAiProvider({
     apiKey: key,
     projectId: ANALYTICS_PROJECT,
     onReceipt(raw) {
+      if (Number.isInteger(raw.httpStatus)) httpStatus = raw.httpStatus;
       pending = pending.then(() => recorder.record(raw));
       return pending;
     },
@@ -259,6 +296,8 @@ export async function executeOwnerText({
           opts.method === 'POST'
       );
       sent = true;
+      sentAt = Date.now();
+      transport = opts.signal;
       return fetch(url, {
         ...opts,
         redirect: 'error',
@@ -269,34 +308,43 @@ export async function executeOwnerText({
       });
     }
   });
-  const guarded = {
-    async generate(args) {
-      requireTrue(
-        !sent &&
-          args.requestId === grant.request_hash &&
-          args.system === prepared.prompt.system &&
-          args.user === prepared.prompt.user &&
-          args.model === grant.model &&
-          args.maxOutputTokens === 4096 &&
-          args.terminalReceiptRequired === true
-      );
-      await check();
-      if (evaluation) await readEvaluation(service, grant);
-      requireTrue(
-        localSha(session) === sha &&
-          (await claim(scope)) &&
-          active() &&
-          !args.signal?.aborted
-      );
-      const timeoutMs = Math.min(
-        args.timeoutMs,
-        end - Date.now(),
-        args.dispatchDeadlineMs - Date.now()
-      );
-      requireTrue(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
-      return provider.generate({ ...args, timeoutMs });
-    }
+  const verifyDispatch = async (args) => {
+    requireTrue(
+      !sent &&
+        args.requestId === grant.request_hash &&
+        args.system === prepared.prompt.system &&
+        args.user === prepared.prompt.user &&
+        args.model === grant.model &&
+        args.maxOutputTokens === 4096 &&
+        args.terminalReceiptRequired === true
+    );
+    await check();
+    if (evaluation) await readEvaluation(service, grant);
+    requireTrue(
+      localSha(session) === sha &&
+        (await claim(scope)) &&
+        active() &&
+        !args.signal?.aborted
+    );
   };
+  const dispatch = (args) => {
+    requireTrue(!sent && active() && !args.signal?.aborted);
+    const timeoutMs = Math.min(
+      args.timeoutMs,
+      end - Date.now(),
+      args.dispatchDeadlineMs - Date.now()
+    );
+    requireTrue(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
+    return provider.generate({ ...args, timeoutMs });
+  };
+  const guarded = evaluation
+    ? evaluationDispatch(verifyDispatch, dispatch)
+    : {
+        async generate(args) {
+          await verifyDispatch(args);
+          return dispatch(args);
+        }
+      };
   const budget = continuation
     ? continuationBudget({
         service,
@@ -359,10 +407,14 @@ export async function executeOwnerText({
           provider: 'openai',
           model: grant.model,
           ...pricing,
-          timeoutMs: 20000,
+          timeoutMs: TRIAL_TIMING.providerMs,
           priceValidUntil: grant.expires_at
         }
       ]
+    },
+    onStage(name, error, elapsed) {
+      if (error) failurePhase ??= phase;
+      else if (name && elapsed === undefined) phase = name;
     },
     timing: { ...TRIAL_TIMING, absoluteDeadlineMs: end }
   });
@@ -377,6 +429,20 @@ export async function executeOwnerText({
     if (evaluation) await readEvaluation(service, grant);
     requireTrue(sent && recorder.receipt?.outcome === 'terminal_receipt');
     return result;
+  } catch (error) {
+    // Only fixed stage labels and transport metadata, never payloads or errors.
+    if (evaluation)
+      console.log(
+        JSON.stringify({
+          stoppedAt: failurePhase ?? 'delivery',
+          fetchStarted: sent,
+          httpStatus,
+          sinceFetchMs: sent ? Date.now() - sentAt : null,
+          transportTimeout: transport?.reason?.name === 'TimeoutError',
+          cancelled: signal.aborted
+        })
+      );
+    throw error;
   } finally {
     await pending;
   }
