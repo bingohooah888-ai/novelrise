@@ -49,6 +49,30 @@ function requireWorkId(workId) {
 export function createSupabaseAiBudget({ serviceClient }) {
   requireServiceClient(serviceClient);
   return Object.freeze({
+    async claim({ reservationId, actorId, featureKey, workId, requestHash }) {
+      requireIdentity(actorId);
+      requireAiFeature(featureKey);
+      if (workId !== null && workId !== undefined) requireWorkId(workId);
+      if (
+        typeof reservationId !== 'string' ||
+        !UUID.test(reservationId) ||
+        typeof requestHash !== 'string' ||
+        !SHA256.test(requestHash)
+      )
+        throw new Error('AI_INVALID_DISPATCH');
+      const { data, error } = await serviceClient.rpc(
+        'novelight_ai_claim_dispatch',
+        {
+          p_reservation_id: reservationId,
+          p_actor_id: actorId,
+          p_feature_key: featureKey,
+          p_work_id: workId ?? null,
+          p_request_hash: requestHash
+        }
+      );
+      if (error) throw new AiStorageError();
+      return data === true;
+    },
     async reserve({ actorId, featureKey, workId, ceilingMicros, requestHash }) {
       requireIdentity(actorId);
       requireAiFeature(featureKey);

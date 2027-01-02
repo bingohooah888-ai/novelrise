@@ -221,7 +221,7 @@ test('admin report source is allowlisted and minimized, not a verdict', async ()
     requestHash: prepared.requestHash,
     modelText: JSON.stringify({ ids: [COMMENT] })
   };
-  const result = await prepared.review(response, 'spam');
+  const result = await prepared.review(response, '迷惑行為');
   assert.equal(result.violationVerified, false);
   assert.equal(result.items[0].id, COMMENT);
   state.status = 'reviewing';

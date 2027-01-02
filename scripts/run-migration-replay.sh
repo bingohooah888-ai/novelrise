@@ -84,7 +84,14 @@ for migration in supabase/migrations/*.sql; do
     "${REPLAY[@]}" -f supabase/checks/20261023055617_community_plaza_phase2_precheck.sql
   fi
   echo "::group::Replay $migration"
-  "${REPLAY[@]}" -f "$migration"
+  if [[ "${CI:-}" == "true" && "$migration" == "supabase/migrations/20261022203000_starfestival_december_schedule.sql" ]]; then
+    # Only this expired historical migration gets a checked temporary copy.
+    # The helper first proves the unchanged canonical file rejects after expiry.
+    PGHOST="$host" PGUSER="$user" NOVELIGHT_REPLAY_DB="$replay_db" \
+      node scripts/replay-starfestival-december-ci.mjs
+  else
+    "${REPLAY[@]}" -f "$migration"
+  fi
   if [[ "$migration" == "supabase/migrations/20261014052000_community_plaza_phase1.sql" ]]; then
     "${REPLAY[@]}" -f supabase/checks/20261014052000_community_plaza_phase1_postcheck.sql
   fi

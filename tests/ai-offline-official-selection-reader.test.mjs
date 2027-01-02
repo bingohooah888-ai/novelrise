@@ -160,6 +160,7 @@ test('FAQ reads canonical bundled help and rejects unauthorized queries', async 
 
 test('classification only uses current published general metadata and editor genres', async () => {
   const { state, admin } = fixture();
+  state.description = 'ジャンル：異世界ファンタジー。王国の冒険';
   const feature = 'classification-anomaly';
   const selection = { novelId: '1' };
   const prepared = await prepareScreenFlow(
@@ -179,7 +180,7 @@ test('classification only uses current published general metadata and editor gen
         {
           genre: '異世界ファンタジー',
           field: 'description',
-          quote: '王国'
+          quote: 'ジャンル：異世界ファンタジー'
         }
       ]
     })
@@ -218,7 +219,7 @@ test('official thumbnail reuses geometry, binds owner and current assets', async
       ]
     })
   };
-  const result = await prepared.review(response, 'asset-0');
+  const result = await prepared.review(response, '背景');
   assert.equal(result.selections.length, 2);
   state.templateRevision++;
   await assert.rejects(author.review(feature, selection, TOKEN, response));

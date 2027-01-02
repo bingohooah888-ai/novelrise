@@ -47,34 +47,75 @@ async function postJson(url, apiKey, headers, body, fetchImpl, timeoutMs) {
 
 export function createOpenAiTextProvider({
   apiKey,
-  fetchImpl = globalThis.fetch
+  fetchImpl = globalThis.fetch,
+  deferEmptyTextReview = false
 }) {
   return {
-    async generate({ model, system, user, maxOutputTokens, timeoutMs }) {
+    async generate({
+      model,
+      system,
+      user,
+      maxOutputTokens,
+      timeoutMs,
+      terminalReceiptRequired = false,
+      requestId
+    }) {
+      if (terminalReceiptRequired && !/^[a-f0-9]{64}$/.test(requestId || '')) {
+        throw new AiProviderError('AI_INVALID_REQUEST_ID');
+      }
       const data = await postJson(
         'https://api.openai.com/v1/responses',
         apiKey,
-        { Authorization: `Bearer ${apiKey}` },
+        {
+          Authorization: `Bearer ${apiKey}`,
+          ...(terminalReceiptRequired
+            ? { 'X-Client-Request-Id': requestId }
+            : {})
+        },
         {
           model,
           instructions: system,
           input: user,
           max_output_tokens: maxOutputTokens,
           store: false,
+          ...(terminalReceiptRequired
+            ? {
+                background: false,
+                service_tier: 'default',
+                stream: false,
+                tools: [],
+                tool_choice: 'none'
+              }
+            : {}),
           truncation: 'disabled'
         },
         fetchImpl,
         timeoutMs
       );
+      if (
+        terminalReceiptRequired &&
+        (data.status !== 'completed' ||
+          data.model !== model ||
+          data.error ||
+          data.incomplete_details ||
+          typeof data.id !== 'string' ||
+          !/^resp_[A-Za-z0-9_-]{1,150}$/.test(data.id))
+      ) {
+        throw new AiProviderError('AI_PROVIDER_OUTCOME_UNCONFIRMED');
+      }
       const parts = (data.output || []).flatMap((item) =>
         (item.content || [])
           .filter((part) => part.type === 'output_text')
           .map((part) => part.text || '')
       );
       const result = parts.join('\n') || data.output_text || '';
-      if (!result) throw new AiProviderError('AI_EMPTY_RESPONSE');
+      if (!result && !(terminalReceiptRequired && deferEmptyTextReview))
+        throw new AiProviderError('AI_EMPTY_RESPONSE');
       return {
         text: result,
+        ...(terminalReceiptRequired
+          ? { terminal: true, requestId: data.id }
+          : {}),
         usage: {
           inputTokens: data.usage?.input_tokens,
           outputTokens: data.usage?.output_tokens

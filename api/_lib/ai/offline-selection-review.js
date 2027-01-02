@@ -1,3 +1,4 @@
+import { AiReviewError, rethrowAiReview } from './context.js';
 // Offline output selection only. The future caller must authorize the
 // operation and capture the current official/public, eligible source set.
 // No provider, API route, network, publication, exposure or scoring changes.
@@ -17,8 +18,8 @@ const REQUIRED = ['background', 'base_book'];
 const LAYERS = [...REQUIRED, 'pattern', 'symbol', 'frame'];
 const FIELDS = ['title', 'description', 'genre', 'tag'];
 
-function invalid() {
-  throw new Error('AI_OFFLINE_SELECTION_INVALID');
+function invalid(code = 'AI_RESPONSE_SCHEMA') {
+  throw new AiReviewError(code, 'AI_OFFLINE_SELECTION_INVALID');
 }
 
 function exactFields(value, keys) {
@@ -50,12 +51,14 @@ function requireDigest(snapshot, expectedHash) {
 
 function parse(modelText, keys) {
   if (typeof modelText !== 'string') invalid();
-  if (Buffer.byteLength(modelText, 'utf8') > 10000) invalid();
+  if (!modelText.trim()) invalid('AI_RESPONSE_EMPTY');
+  if (Buffer.byteLength(modelText, 'utf8') > 10000)
+    invalid('AI_RESPONSE_LENGTH');
   let result;
   try {
     result = JSON.parse(modelText);
   } catch {
-    invalid();
+    invalid('AI_RESPONSE_JSON');
   }
   exactFields(result, keys);
   return result;
@@ -138,7 +141,7 @@ export function reviewFaqSelection({ topics, expectedHash, modelText }) {
     }
     if (!quote) invalid();
     const identity = JSON.stringify([item.key, item.part, item.index]);
-    if (used.has(identity)) invalid();
+    if (used.has(identity)) invalid('AI_RESPONSE_DUPLICATE');
     used.add(identity);
     return { title: topic.title, quote, href: 'help.html#' + topic.key };
   });
@@ -174,14 +177,15 @@ export function reviewDiscoverySelection({ rows, expectedHash, modelText }) {
   for (const item of output.items) {
     exactFields(item, ['novelId', 'field', 'quote']);
     const row = catalog.get(item.novelId);
-    if (!row || matches.has(item.novelId)) invalid();
+    if (!row) invalid('AI_RESPONSE_EVIDENCE');
+    if (matches.has(item.novelId)) invalid('AI_RESPONSE_DUPLICATE');
     if (!FIELDS.includes(item.field)) invalid();
     const quote = text(item.quote, 120);
     const found =
       item.field === 'tag'
         ? row.tags.includes(quote)
         : row[item.field].includes(quote);
-    if (!found) invalid();
+    if (!found) invalid('AI_RESPONSE_EVIDENCE');
     matches.set(item.novelId, { field: item.field, quote });
   }
   const items = rows
@@ -223,6 +227,37 @@ export function reviewNaturalSearch({ snapshot, expectedHash, modelText }) {
   return { ...result, kind: 'natural_search_evidence', rankingChanged: false };
 }
 
+// A catalog match proves eligibility, not relevance. Require an explicit
+// positive genre declaration or two independent, specific space-SF cues.
+// Check the whole field too: a model can cut the negation out of its quote.
+export function supportsGenre(genre, field, quote = field) {
+  if (
+    !field ||
+    !quote ||
+    !field.includes(quote) ||
+    genre === 'その他' ||
+    /ではな|ではあ|じゃな|でない|無縁|以外|否定|含まな|要素なし|を除|と違|抜き|[?？]|嘘|架空の例/u.test(
+      field
+    )
+  )
+    return false;
+  const explicit = field.split(/[\n。]/u).some((line) => {
+    const label = line.trim();
+    return (
+      quote.includes(label) &&
+      ['ジャンル：', 'ジャンル:', '分類：', '分類:'].some(
+        (prefix) => label === prefix + genre
+      )
+    );
+  });
+  return (
+    explicit ||
+    (genre === 'SF' &&
+      /宇宙船|探査船/u.test(quote) &&
+      /惑星探査|惑星を探査|ワープ航法/u.test(quote))
+  );
+}
+
 // The approved category catalog is supplied from the existing classification
 // rules, not invented by the model. Only metadata excerpts may be cited.
 export function reviewClassificationCandidate({
@@ -259,7 +294,9 @@ export function reviewClassificationCandidate({
     currentGenre: snapshot.genre,
     sourceHash: expectedHash,
     requiresHumanReview: true,
-    items
+    items: items.filter((item) =>
+      supportsGenre(item.genre, snapshot[item.field], item.quote)
+    )
   };
 }
 
@@ -320,6 +357,7 @@ function prepareSelection(feature, input) {
     review = (modelText) =>
       reviewNaturalSearch({ ...input, expectedHash, modelText });
     review('{"items":[]}');
+    task += ' Match explicit query constraints before softer preferences.';
     data = input.snapshot;
   } else if (feature === 'discovery-assistant') {
     const query = text(input.query, 160);
@@ -327,6 +365,8 @@ function prepareSelection(feature, input) {
     review = (modelText) =>
       reviewDiscoverySelection({ ...input, expectedHash, modelText });
     review('{"items":[]}');
+    task +=
+      ' Show different relevant themes through exact excerpts, without reordering works.';
     data = { query, rows: input.rows };
   } else if (feature === 'thumbnail-coordinator') {
     assertAiWorkAccess({
@@ -387,7 +427,7 @@ function prepareSelection(feature, input) {
     };
     task =
       'Choose supplied official asset IDs, one per layer. ' +
-      'Background and base_book are mandatory. ' +
+      'Match theme using supplied labels. Prefer complementary motifs over duplicates. Background and base_book are mandatory. ' +
       'Return {"templateKey":"...","selections":[{"layer":"...","assetId":"..."}]}.';
   } else if (feature === 'classification-anomaly') {
     const snapshot = input.snapshot;
@@ -402,7 +442,7 @@ function prepareSelection(feature, input) {
       genres: snapshot.genres
     };
     task =
-      'Select up to 3 alternative allowed genres as review candidates. ' +
+      'Default to {"items":[]}. Only cite explicit Japanese genre labels (ジャンル： or 分類： followed by the genre) or paired spacecraft and planet exploration evidence for SF. Never infer from generic adventure. Omit uncertain, negated or current genres. ' +
       'Return {"items":[{"genre":"...","field":"title|description","quote":"..."}]}. ' +
       'Quote exact supplied metadata; never change classification.';
   } else if (
@@ -428,7 +468,7 @@ function prepareSelection(feature, input) {
       task =
         'Select up to 5 official passages. Return ' +
         '{"items":[{"key":"...","part":"summary|point","index":0}]}. ' +
-        'Never invent an answer, price or promise.';
+        'Use an empty list if no passage answers the question. Never invent an answer, price or promise.';
     } else {
       const snapshot = input.snapshot;
       const expectedHash = selectionDigest(snapshot);
@@ -450,7 +490,7 @@ function prepareSelection(feature, input) {
       task =
         'Choose an allowed category and up to 5 official passages. Return ' +
         '{"category":"...","items":[{"key":"...","part":"summary|point","index":0}]}. ' +
-        'No promise or send command.';
+        'Do not reconstruct redacted information. No promise or send command.';
     }
   } else {
     invalid();
@@ -486,9 +526,15 @@ export function prepareOfflineSelectionPrompt(feature, input) {
 }
 
 export function reviewOfflineSelectionResponse(feature, input, response) {
-  exactFields(response, ['requestHash', 'modelText']);
-  const prepared = prepareSelection(feature, input);
-  if (prepared.requestHash !== response.requestHash) invalid();
+  let prepared;
+  try {
+    exactFields(response, ['requestHash', 'modelText']);
+    prepared = prepareSelection(feature, input);
+  } catch (error) {
+    rethrowAiReview(error, 'AI_REVIEW_SOURCE');
+  }
+  if (prepared.requestHash !== response.requestHash)
+    invalid('AI_REVIEW_REQUEST_HASH');
   return prepared.review(response.modelText);
 }
 
@@ -635,7 +681,8 @@ async function loadOfficialGenres() {
 export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
   async function load(feature, selection, req, res) {
     const actor = await requireAdmin({ req, res, supabase, env });
-    if (typeof actor?.id !== 'string' || !actor.id) invalid();
+    if (typeof actor?.id !== 'string' || !actor.id)
+      invalid('AI_REVIEW_AUTHORIZATION');
     const input = { principal: { id: actor.id, isAdmin: true } };
     if (feature === 'official-faq-assistant') {
       exactFields(selection, ['query']);
@@ -710,7 +757,7 @@ export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
       invalid();
     }
     const current = await requireAdmin({ req, res, supabase, env });
-    if (current?.id !== actor.id) invalid();
+    if (current?.id !== actor.id) invalid('AI_REVIEW_AUTHORIZATION');
     return input;
   }
 
@@ -720,7 +767,8 @@ export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
         if (feature === 'official-faq-assistant') {
           exactFields(scope, []);
           const actor = await requireAdmin({ req, res, supabase, env });
-          if (typeof actor?.id !== 'string' || !actor.id) invalid();
+          if (typeof actor?.id !== 'string' || !actor.id)
+            invalid('AI_REVIEW_AUTHORIZATION');
           return {};
         }
         // Only the already reviewed or selected target is eligible.
@@ -751,16 +799,18 @@ export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
       try {
         const input = await load(feature, selection, req, res);
         return prepareOfflineSelectionPrompt(feature, input);
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(feature, selection, req, res, response) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         const input = await load(feature, selection, req, res);
+        failure = 'AI_REVIEW_BOUNDARY';
         return reviewOfflineSelectionResponse(feature, input, response);
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });
@@ -770,8 +820,25 @@ export function createOfflineAdminSelectionReader({ supabase, env } = {}) {
 // project publishable key and the current reader bearer, never a service key.
 // No public route, AI provider, tracking, impression or scoring writes.
 export function createOfflineReaderSelectionReader({
-  createReaderClient
+  createReaderClient,
+  sourceNovelIds
 } = {}) {
+  // Server-only consent ceiling, never a substitute for public/RLS checks.
+  if (
+    sourceNovelIds !== undefined &&
+    (!Array.isArray(sourceNovelIds) ||
+      !sourceNovelIds.length ||
+      sourceNovelIds.length > 24 ||
+      !sourceNovelIds.every(
+        (id) => typeof id === 'string' && /^[1-9][0-9]{0,19}$/.test(id)
+      ) ||
+      new Set(sourceNovelIds).size !== sourceNovelIds.length)
+  )
+    invalid();
+  const sourceIds =
+    sourceNovelIds === undefined
+      ? null
+      : Object.freeze([...sourceNovelIds].sort());
   async function load(feature, selection, token) {
     const natural = feature === 'natural-search-ai';
     if (!natural && feature !== 'discovery-assistant') invalid();
@@ -788,13 +855,16 @@ export function createOfflineReaderSelectionReader({
     const client = await createReaderClient({ token });
     const identity = await client.auth.getUser(token);
     const actor = identity?.data?.user;
-    if (identity?.error || actor?.is_anonymous === true) invalid();
-    if (typeof actor?.id !== 'string' || !actor.id) invalid();
+    if (identity?.error || actor?.is_anonymous === true)
+      invalid('AI_REVIEW_AUTHORIZATION');
+    if (typeof actor?.id !== 'string' || !actor.id)
+      invalid('AI_REVIEW_AUTHORIZATION');
 
     // Neutral search is the existing bounded candidate source. Discovery
-    // uses the recent neutral list. AI only selects evidence in source order.
+    // uses the recent neutral list by default. A server-restricted trial uses
+    // the query to find consented candidates, keeping the same neutral order.
     const result = await client.rpc('novelight_neutral_search_v2', {
-      p_keyword: natural ? query : null,
+      p_keyword: natural || sourceIds ? query : null,
       p_genre: genre || null,
       p_official_tag_ids: tagIds,
       p_sort: 'new',
@@ -803,12 +873,15 @@ export function createOfflineReaderSelectionReader({
     });
     if (result?.error || !Array.isArray(result?.data)) invalid();
     if (result.data.length > 24) invalid();
-    const candidateIds = result.data.map((row) => {
+    const allIds = result.data.map((row) => {
       const id = text(row?.novel_id, 20);
       if (!/^[1-9][0-9]{0,19}$/u.test(id)) invalid();
       return id;
     });
-    if (new Set(candidateIds).size !== candidateIds.length) invalid();
+    if (new Set(allIds).size !== allIds.length) invalid();
+    const candidateIds = sourceIds
+      ? allIds.filter((id) => sourceIds.includes(id))
+      : allIds;
     if (!candidateIds.length) invalid();
 
     const metadata = await client.rpc('novelight_search_card_metadata', {
@@ -834,6 +907,7 @@ export function createOfflineReaderSelectionReader({
     const requestedTags = new Map();
     for (const row of result.data) {
       const id = row.novel_id;
+      if (!candidateIds.includes(id)) continue;
       const current = currentRows.get(id);
       // Missing card metadata also excludes works unpublished since search.
       if (excluded.has(id) || current?.content_rating !== 'general') {
@@ -879,7 +953,8 @@ export function createOfflineReaderSelectionReader({
     // Do not prompt a model with an empty or unverified candidate set.
     if (!rows.length) invalid();
     const after = await client.auth.getUser(token);
-    if (after?.error || after?.data?.user?.id !== actor.id) invalid();
+    if (after?.error || after?.data?.user?.id !== actor.id)
+      invalid('AI_REVIEW_AUTHORIZATION');
     if (after.data.user.is_anonymous === true) invalid();
 
     const principal = { id: actor.id };
@@ -900,7 +975,8 @@ export function createOfflineReaderSelectionReader({
     const requestHash = selectionDigest([
       prepared.requestHash,
       tagIds,
-      selectionDigest(token)
+      selectionDigest(token),
+      ...(sourceIds ? [sourceIds] : [])
     ]);
     return { input, prepared, requestHash };
   }
@@ -917,8 +993,10 @@ export function createOfflineReaderSelectionReader({
         const client = await createReaderClient({ token });
         const identity = await client.auth.getUser(token);
         const actor = identity?.data?.user;
-        if (identity?.error || actor?.is_anonymous === true) invalid();
-        if (typeof actor?.id !== 'string' || !actor.id) invalid();
+        if (identity?.error || actor?.is_anonymous === true)
+          invalid('AI_REVIEW_AUTHORIZATION');
+        if (typeof actor?.id !== 'string' || !actor.id)
+          invalid('AI_REVIEW_AUTHORIZATION');
         if (!natural) return {};
         const genres = (await loadOfficialGenres()).map((id) => ({
           id,
@@ -935,7 +1013,8 @@ export function createOfflineReaderSelectionReader({
           return { id, label: text(row.display_name, 200) };
         });
         const after = await client.auth.getUser(token);
-        if (after?.error || after?.data?.user?.id !== actor.id) invalid();
+        if (after?.error || after?.data?.user?.id !== actor.id)
+          invalid('AI_REVIEW_AUTHORIZATION');
         if (after.data.user.is_anonymous === true) invalid();
         return { genres, tags };
       } catch {
@@ -949,21 +1028,24 @@ export function createOfflineReaderSelectionReader({
           prompt: value.prepared.prompt,
           requestHash: value.requestHash
         };
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, 'AI_REVIEW_SOURCE');
       }
     },
     async review(feature, selection, token, response) {
+      let failure = 'AI_REVIEW_SOURCE';
       try {
         exactFields(response, ['requestHash', 'modelText']);
         const value = await load(feature, selection, token);
-        if (value.requestHash !== response.requestHash) invalid();
+        if (value.requestHash !== response.requestHash)
+          invalid('AI_REVIEW_REQUEST_HASH');
+        failure = 'AI_REVIEW_BOUNDARY';
         return reviewOfflineSelectionResponse(feature, value.input, {
           requestHash: value.prepared.requestHash,
           modelText: response.modelText
         });
-      } catch {
-        invalid();
+      } catch (error) {
+        rethrowAiReview(error, failure);
       }
     }
   });

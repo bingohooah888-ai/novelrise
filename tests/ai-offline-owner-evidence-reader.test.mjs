@@ -5,6 +5,7 @@ import { createOfflineOwnerEvidenceReader } from '../api/_lib/ai/offline-evidenc
 import { createOfflineConnectedReview } from '../api/_lib/ai/offline-connected-review.js';
 import { createOwnerNovelBibleAuthorClientFactory } from '../api/_lib/ai/owner-novel-bible-author-client.js';
 import { createOfflineOwnerSessionCheck } from '../api/_lib/ai/owner-session-evidence.js';
+import { aiReviewCode } from '../api/_lib/ai/context.js';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -369,14 +370,28 @@ test('rejects stale responses and sanitizes failures', async () => {
       state.error = new Error('PRIVATE_TOKEN');
     }
   ];
-  for (const change of changes) {
+  const expected = [
+    'AI_REVIEW_REQUEST_HASH',
+    'AI_REVIEW_REQUEST_HASH',
+    'AI_REVIEW_REQUEST_HASH',
+    'AI_REVIEW_REQUEST_HASH',
+    'AI_REVIEW_AUTHORIZATION',
+    'AI_REVIEW_AUTHORIZATION',
+    'AI_REVIEW_SOURCE'
+  ];
+  for (const [index, change] of changes.entries()) {
     const { state, reader } = fixture();
     const feature = 'work-analysis';
     const { requestHash } = await reader.prepare(feature, one, TOKEN);
     change(state);
     const response = { requestHash, modelText };
     const pending = reader.review(feature, one, TOKEN, response);
-    await assert.rejects(pending, { message: 'AI_OFFLINE_EVIDENCE_INVALID' });
+    await assert.rejects(
+      pending,
+      (error) =>
+        aiReviewCode(error) === expected[index] &&
+        !error.message.includes('PRIVATE_TOKEN')
+    );
   }
 });
 

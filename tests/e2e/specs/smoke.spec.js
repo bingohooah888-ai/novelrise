@@ -775,8 +775,13 @@ test('AI typed review inputs are operable offline on desktop and mobile', async 
     globalThis.reviewFormProbe = { author, reader };
   });
   const author = page.locator('[data-novelight-ai-form="promotion-assistant"]');
-  await author.getByLabel('作品ID').selectOption('1');
-  await author.getByLabel('対象話ID').selectOption(['11']);
+  await author.getByLabel('作品').selectOption('1');
+  await author.getByRole('button', { name: '入力内容を確認' }).click();
+  await expect(author.getByRole('status')).toContainText('対象の話が未選択');
+  await author.getByLabel('対象の話').selectOption(['11']);
+  await expect(author.getByRole('status')).toContainText(
+    '対象の話 1件（第1話）'
+  );
   await author.getByLabel('宣伝文の形式').selectOption('intro50');
   await author.getByRole('button', { name: '入力内容を確認' }).click();
   await expect(author.getByRole('status')).toContainText(
@@ -787,7 +792,7 @@ test('AI typed review inputs are operable offline on desktop and mobile', async 
   await expect(reader.getByRole('status')).toContainText('入力内容を確認');
   await reader.getByLabel('検索文').fill('冒険');
   await reader.getByLabel('指定ジャンル').selectOption('その他');
-  await reader.getByLabel('指定公式タグID').selectOption(['adventure']);
+  await reader.getByLabel('指定公式タグ').selectOption(['adventure']);
   const selections = await page.evaluate(() => ({
     author: globalThis.reviewFormProbe.author.read(),
     reader: globalThis.reviewFormProbe.reader.read()

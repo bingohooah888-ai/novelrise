@@ -82,7 +82,14 @@ export function evaluateOwnerSessionEvidence({
 // server-only channel; an ordinary Supabase Data API request cannot do this.
 // nowEpochSeconds MUST use a trusted server clock.
 // This factory performs no actual Auth, DB, network, or token storage.
-export function createOfflineOwnerSessionCheck({
+export function createOfflineOwnerSessionCheck(options) {
+  const check = createOfflineAccountSessionCheck(options);
+  return async (scope = {}) => (novelId(scope.novelId) ? check(scope) : null);
+}
+
+// Search and administration have no implicit work ID. Ownership remains
+// mandatory in the work-specific wrapper and in each source reader.
+export function createOfflineAccountSessionCheck({
   verifySignedClaims,
   readExistingSession,
   nowEpochSeconds
@@ -92,17 +99,12 @@ export function createOfflineOwnerSessionCheck({
     typeof readExistingSession === 'function' &&
     typeof nowEpochSeconds === 'function';
 
-  return async function checkSession({
-    bearerToken,
-    actorId,
-    novelId: work
-  } = {}) {
+  return async function checkSession({ bearerToken, actorId } = {}) {
     const actor = uuid(actorId);
-    const workId = novelId(work);
+
     if (
       !ready ||
       !actor ||
-      !workId ||
       typeof bearerToken !== 'string' ||
       bearerToken.length < 16 ||
       bearerToken.length > 4096 ||
